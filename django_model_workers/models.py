@@ -23,10 +23,14 @@ logger = logging.getLogger(__name__)
 
 
 class ModelWithQueue(models.Model):
-    """Durable queue fields and atomic lease operations shared by work rows.
+    """Inherit from this abstract Django model to turn each new row into a queued job.
 
-    Concrete models own lifecycle transitions. This mixin only owns the common
-    database queue protocol: status, retry_at, pause/resume, and claims.
+    - `status` · `CharField` with `queued`, `started`, `paused` and `sealed` by default.
+    - `retry_at` · `DateTimeField` set to now on creation. A worker moves it forward to reserve the job.
+    - `modified_at` · `DateTimeField` updated on save and when a worker claims the job.
+
+    A worker picks a row with `get_queue()`, calls `claim_processing_lock()` and saves the result with
+    `update_and_requeue()`. Your app can `pause()` or `resume()` a job between attempts.
     """
 
     StatusChoices = DefaultStatusChoices
@@ -63,6 +67,7 @@ class ModelWithQueue(models.Model):
 
     @classmethod
     def status_counts(cls, queryset: models.QuerySet | None = None, statuses: Iterable[str] | None = None) -> dict[str, int]:
+        # Count jobs by status. Pass a queryset to count only a subset, or provide the statuses you want to display.
         qs = queryset if queryset is not None else cls.objects.all()
         return {status: qs.filter(status=status).count() for status in (statuses or cls.StatusChoices.values)}
 
@@ -87,10 +92,13 @@ class ModelWithQueue(models.Model):
 
     @property
     def is_paused(self) -> bool:
+        # Return whether the job currently has the paused status.
         paused_state = getattr(self.StatusChoices, "PAUSED", None)
         return paused_state is not None and self.status == paused_state
 
     def safe_update(self, update_fields: dict[str, Any], *, refresh: bool = True, extra_filter: dict[str, Any] | None = None) -> bool:
+        # Write the supplied fields in one database update. Pass `extra_filter` to require a particular previous state.
+        # Return whether one row changed.
         values = dict(update_fields)
         values.setdefault("modified_at", timezone.now())
         queryset = type(self).objects.filter(pk=self.pk)
@@ -116,6 +124,9 @@ class ModelWithQueue(models.Model):
         return updated == 1
 
     def pause(self, *, save: bool = True) -> bool:
+        """Stop a job from becoming due until it is resumed. Return `False` if it cannot be paused. With `save=False`,
+        change only the Python object.
+        """
         paused_state = getattr(self.StatusChoices, "PAUSED", None)
         if paused_state is None or self.status in self.FINAL_STATES or self.is_paused:
             return False
@@ -130,6 +141,9 @@ class ModelWithQueue(models.Model):
         return True
 
     def resume(self, *, when: datetime | None = None, save: bool = True) -> bool:
+        """Put a paused job back in the queue for the given time, or immediately if `when` is omitted. Return whether the
+        change succeeded.
+        """
         paused_state = getattr(self.StatusChoices, "PAUSED", None)
         if paused_state is None or not self.is_paused:
             return False
@@ -144,10 +158,14 @@ class ModelWithQueue(models.Model):
         return True
 
     def update_and_requeue(self, *, refresh: bool = True, **kwargs: Any) -> bool:
+        """Save changes only if the stored retry deadline still matches this row. Pass `retry_at=None` to finish or a
+        future time to retry. A failed update returns `False`.
+        """
         return self.safe_update(dict(kwargs), refresh=refresh, extra_filter={"retry_at": self.retry_at})
 
     @classmethod
     def get_queue(cls):
+        """Return rows whose retry time has arrived, earliest first. Selecting a row leaves it available to other workers."""
         return cls.objects.filter(retry_at__lte=timezone.now()).order_by("retry_at")
 
     @classmethod
@@ -164,6 +182,9 @@ class ModelWithQueue(models.Model):
         return updated == 1
 
     def claim_processing_lock(self, lock_seconds: int = ACTIVE_STATE_LEASE_SECONDS) -> bool:
+        """Reserve a due job for 60 seconds by default. Start work only if this returns `True`. Another worker can retry
+        after the deadline if the first one stops.
+        """
         if self.status in self.FINAL_STATES or self.retry_at is None:
             return False
         return type(self).claim_for_worker(self, lock_seconds=lock_seconds)

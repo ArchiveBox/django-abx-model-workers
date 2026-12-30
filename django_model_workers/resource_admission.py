@@ -52,7 +52,7 @@ def task_memory_requirement(observed_cost: int, *, active: bool) -> int:
 
 
 def zfs_arc_reclaimable_bytes(meminfo: dict[str, int], arc: dict[str, int], pc_percent: int) -> int:
-    """Estimate clean ZFS data outside Linux MemAvailable, in bytes."""
+    # Estimate clean ZFS data outside Linux MemAvailable, in bytes.
     # A container can see a virtualized meminfo alongside host-wide ARC stats.
     if meminfo["MemTotal"] != arc["memory_all_bytes"]:
         return 0
@@ -68,7 +68,7 @@ def zfs_arc_reclaimable_bytes(meminfo: dict[str, int], arc: dict[str, int], pc_p
 
 
 def zram_swap_identifiers(sys_block: Path = Path("/sys/block")) -> set[str]:
-    """Return zram block names and major:minor IDs known to sysfs."""
+    # Return zram block names and major:minor IDs known to sysfs.
     identifiers = set()
     for device in sys_block.glob("zram*"):
         if ZRAM_DEVICE_NAME.fullmatch(device.name):
@@ -81,7 +81,7 @@ def zram_swap_identifiers(sys_block: Path = Path("/sys/block")) -> set[str]:
 
 
 def swap_source_identifiers(filename: str) -> set[str]:
-    """Identify a swap source by its visible name and, for block devices, ID."""
+    # Identify a swap source by its visible name and, for block devices, ID.
     identifiers = {Path(filename).name}
     try:
         source = os.stat(filename)
@@ -93,7 +93,7 @@ def swap_source_identifiers(filename: str) -> set[str]:
 
 
 def disk_backed_swap_free_bytes(swaps: str, zram_identifiers: set[str]) -> int:
-    """Sum free active swap except zram, whose capacity is already backed by RAM."""
+    # Sum free active swap except zram, whose capacity is already backed by RAM.
     lines = swaps.splitlines()
     free_kib = 0
     for line in lines[1:]:  # /proc/swaps starts with a column header
@@ -112,7 +112,7 @@ def disk_backed_swap_free_bytes(swaps: str, zram_identifiers: set[str]) -> int:
 
 
 def host_swap_free_bytes(meminfo_swap_free: int) -> int:
-    """Use only independently backed swap as extra capacity on Linux."""
+    # Use only independently backed swap as extra capacity on Linux.
     if not sys.platform.startswith("linux"):
         try:
             return psutil.swap_memory().free
@@ -142,6 +142,11 @@ class ProcessTreeMemorySample(NamedTuple):
 
 
 class ResourceAdmission:
+    """Share one instance across batches of work. `TaskRunner` records the memory cost of completed jobs here. Before
+    starting more jobs, the runner combines that estimate with current memory and CPU limits to decide how many can
+    run together.
+    """
+
     data_dir = Path.cwd()
     low_disk_threshold_gb = 1.0
     logger = logging.getLogger(__name__)
@@ -251,6 +256,7 @@ class ResourceAdmission:
         return True
 
     def task_limit(self, configured: int) -> int:
+        # Return a concurrency limit for the given setting. Use zero to let the worker choose a limit.
         cpus = max(1, math.ceil(self.cpu_capacity()))
         # CPU quota bounds parallel work; measured memory admission is done
         # only after the first complete task establishes its actual cost.
@@ -502,7 +508,7 @@ class ResourceAdmission:
         partial: bool = False,
         initial: int = 1,
     ) -> tuple[int, int]:
-        """Apply the shared concurrency limit to the slots that fit this group."""
+        # Apply the shared concurrency limit to the slots that fit this group.
         # Only grow into slots that fit. While tasks are running, their
         # measured growth can also invalidate a previously learned limit.
         # Otherwise one release of RAM can start several process trees at once.
@@ -565,7 +571,7 @@ class ResourceAdmission:
         reserve_fraction: float = 0,
         gaps: dict[str, int] | None = None,
     ) -> int:
-        """Return available memory after reserving space for other work."""
+        # Return available memory after reserving space for other work.
         try:
             meminfo = {
                 name: int(value.split()[0]) * 1024
@@ -653,7 +659,7 @@ class ResourceAdmission:
         return sample.total_bytes if sample is not None else None
 
     def sample_process_tree_memory(self) -> ProcessTreeMemorySample | None:
-        """Measure RAM and swap attributable to this runner and its children."""
+        # Measure RAM and swap attributable to this runner and its children.
         # Concurrent group threads share the same process tree. Walk its page
         # tables once for overlapping requests. A caller arriving after the
         # walk always needs a fresh measurement, even on an immediate refill.
@@ -766,6 +772,7 @@ class ResourceAdmission:
         # Check capacity on every admission, independently of cached PSI. An
         # idle runner still needs room for its last measured task; allowing
         # one unconditionally can restart work into an already exhausted host.
+        # Return the reason new work should wait, or `None` when the resource checks pass.
         if required_memory is not None:
             available = self.memory_headroom(
                 minimum_free=minimum_free,

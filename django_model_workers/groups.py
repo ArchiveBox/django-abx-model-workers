@@ -52,7 +52,10 @@ class TaskLimits(TaskPolicy, Protocol):
 
 
 class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunner[Policy], ABC):
-    """One group per runner. Supply due keys, resource limits and task execution."""
+    """Create one runner for a parent and its jobs. Your subclass supplies settings with `configuration()` and
+    `limits()`, picks job IDs with `pending()`, and starts them with `enqueue()`. The runner tracks active IDs and
+    releases its share of the available slots on exit. Implement `defer()` to decide when busy workers should retry.
+    """
 
     def __init__(self, group: Group, *, group_id: str, admission: ResourceAdmission, slots: dict[str, int] | None = None):
         super().__init__(admission)
@@ -66,20 +69,29 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         self.stopping: set[str] = set()
 
     @abstractmethod
-    async def enqueue(self, key: Key, /) -> None: ...
+    async def enqueue(self, key: Key, /) -> None:
+        # Start the selected job. Use `admit_task()` to check available resources before allocating them.
+        ...
 
     @abstractmethod
-    def pending(self, active: Sequence[Key | str], slots: int, /) -> list[Key]: ...
+    def pending(self, active: Sequence[Key | str], slots: int, /) -> list[Key]:
+        # Return up to `slots` eligible job IDs, excluding jobs already active.
+        ...
 
     @abstractmethod
+    # api: ignore
     def limits(self, config: Config) -> tuple[int, int, int]:
-        """Configured concurrency, minimum free bytes, blocked slots."""
+        """Return the configured concurrency, minimum free memory in bytes and number of blocked slots, in that order."""
 
     @abstractmethod
-    def configuration(self) -> Config: ...
+    def configuration(self) -> Config:
+        # Load the settings used to decide how many jobs can run together.
+        ...
 
     @abstractmethod
-    def defer(self, **kwargs) -> bool: ...
+    def defer(self, **kwargs) -> bool:
+        # Decide whether to postpone work under resource pressure. Return `True` when the work has been deferred.
+        ...
 
     def higher_priority(self, active: list[str]) -> bool:
         return False
@@ -88,6 +100,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         return sum(n for key, n in self.slots.copy().items() if key != self.group_id) if self.slots is not None else 0
 
     def run_group(self, run: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        # Run an asynchronous operation from synchronous code and release the group’s slot even when it fails.
         if self.slots is not None:
             self.slots[self.group_id] = 1
         try:
@@ -109,7 +122,9 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         on_admission: Callable[[], None] | None = None,
         claimed=None,
     ) -> None:
-        """Keep progress visible until producers stop and their outstanding writes settle."""
+        """Load state, execute the work, stop producers and close resources. Pass a context manager factory as `progress`
+        to keep a display open until pending writes finish.
+        """
         closed = started = False
         self._run_task = asyncio.current_task()
         try:
@@ -153,6 +168,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                 await finalize(started and not claim_lost())
 
     async def admit_task(self) -> bool:
+        # Return whether another job may start given the current resource limits and stop requests.
         if self._resource_deferred or self._scheduler_yielded:
             return False
         # Some tasks still hold a lease after releasing their execution slot.
@@ -169,6 +185,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
     async def services(self, *services: Coroutine[Any, Any, None]):
         # Cancel all services before awaiting any of them. A service may
         # be waiting for another service to relinquish its resources.
+        """Start background coroutines for the duration of an `async with` block. Cancel and await them on exit."""
         tasks = [asyncio.create_task(service) for service in services]
         try:
             yield tasks
@@ -333,6 +350,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
             await self._fill_spare_slot()
 
     async def run_batch(self, ids: Sequence[Key], config: Config, *, explicit: bool, first: list[Key]) -> None:
+        # Run the selected IDs in batches, filling available slots as tasks finish.
         algorithm = self.algorithm
         assert algorithm is not None
         scheduling_error: BaseException | None = None

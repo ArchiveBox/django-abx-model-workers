@@ -49,7 +49,9 @@ def _renew_claim(owner, stop, lost, process, read_only, interval):
 
 @contextmanager
 def renew_process_claim(owner, *, name, process=None, read_only=None, interval=10, lost_message=None):
-    """Renew a specific running Process claim without holding a transaction."""
+    """Wrap a long job in this context manager to keep its reservation active. A background thread extends the deadline
+    on the database row until the block ends. It sets the returned event if another process takes ownership.
+    """
     stop = threading.Event()
     lost = threading.Event()
     worker = threading.Thread(target=_renew_claim, args=(owner, stop, lost, process, read_only, interval), name=name, daemon=True)
@@ -90,12 +92,8 @@ def lifecycle_locks_held() -> bool:
 
 
 def after_lifecycle_locks(callback: Callable[[], None]) -> bool:
-    """Defer a committed side effect until this operation releases its locks.
-
-    ContextVars follow sync_to_async, so an ORM callback running on a worker
-    thread still belongs to the outer owner. This is an in-memory release
-    callback, like transaction.on_commit, not another durable task queue.
-    """
+    # Arrange for a callback to run when the current operation releases its locks. Return `False` if there is no lock
+    # and the caller must run the callback itself.
     with _registry_lock:
         if _registry_pid == os.getpid():
             for state in _held_locks.get():
@@ -107,6 +105,7 @@ def after_lifecycle_locks(callback: Callable[[], None]) -> bool:
 
 @contextmanager
 def lifecycle_lock(key: str, lock_path: Path) -> Generator[None]:
+    # Hold a local file lock while changing a job’s state. Nested calls with the same key reuse the lock.
     import fcntl
 
     with _registry_lock:
@@ -173,6 +172,7 @@ if hasattr(os, "register_at_fork"):
 
 
 def claim_lost() -> bool:
+    # Check whether renewal failed for a reservation being tracked by `renew_process_claim()`.
     lost = _claim_lost.get()
     return lost is not None and lost.is_set()
 
@@ -183,7 +183,7 @@ def held_claims() -> list[str]:
 
 @contextmanager
 def claim_scope(key: str) -> Generator[bool]:
-    """Yield whether the current operation already owns this claim."""
+    # Yield whether the current operation already owns this claim.
     if key in held_claims():
         yield True
         return

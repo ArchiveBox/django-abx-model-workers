@@ -63,7 +63,8 @@ def kernel_peak_rss() -> int:
 
 
 class MemoryObserver:
-    """Process-local lifecycle helper. A sub-second spike/kill may evade sampling."""
+    # Sample the worker process’s memory in a background thread and log growth above the chosen threshold. Use as a
+    # context manager to stop sampling on exit.
 
     groups: tuple = ()
     families: tuple = ()

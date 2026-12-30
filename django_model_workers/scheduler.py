@@ -65,7 +65,7 @@ def wait_for_db_change(channel: str, active: Callable[[], bool], *, recent: bool
 
 
 def first_due_id(queryset, *, due=None, ordering=("retry_at", "pk"), affinity=None, matches=None):
-    """Filter on the indexed deadline before applying wider predicates."""
+    # Filter on the indexed deadline before applying wider predicates.
     if due is None:
         due = queryset.model._default_manager.filter(retry_at__lte=timezone.now())
     # Apply status and parent predicates to bounded sets of due IDs. Combining
@@ -110,7 +110,10 @@ def run_pending(
     operation: Callable = nullcontext,
     logger: logging.Logger = logging.getLogger(__name__),
 ) -> int:
-    """Run one claim per pass. Drain once or keep watching for new submissions."""
+    """Call this to start a worker. Each pass calls `run_next` to claim and process one job. By default the worker
+    exits when no job is available. Set `daemon=True` to keep waiting for new jobs. Pass a `Scheduler` to check
+    several queues in order.
+    """
     last_recovery_at = time.monotonic()
     last_optimize_at = 0.0
     orchestrator_started_at = time.monotonic()
@@ -168,7 +171,9 @@ def run_pending(
 
 @dataclass
 class ModelQueue[Row: Model]:
-    """Read fresh rows after selection. The handler owns the conditional claim."""
+    """Create one queue per model and handler. On each `run_due()` call, the queue selects a due row and reloads it.
+    Your handler must claim the row before doing work, save the outcome and return whether it handled the job.
+    """
 
     model: type[Row]
     process: Callable[[Row], bool]
@@ -188,15 +193,19 @@ class ModelQueue[Row: Model]:
         return self.process(row) or bool(self.owned and self.owned(row))
 
     def run_due(self, queryset: QuerySet[Row], *, allowed: Callable[[], bool] | None = None, **selection) -> bool:
+        """Select one due job, reload it from the database and pass it to the handler if allowed."""
         return self.run_id(self.select(queryset, **selection), allowed=allowed)
 
     def due(self, **scope) -> QuerySet[Row]:
+        # Return rows whose retry time has arrived. Additional keyword arguments filter the queryset.
         return self.model._default_manager.filter(retry_at__lte=timezone.now(), **scope)
 
 
 @dataclass
 class Scheduler:
-    """Poll in registration order. Restart after the first service that did work."""
+    """Check queues in the supplied order. Run `before` callbacks each pass and `idle` callbacks when no queue does
+    work. Pass the scheduler to `run_pending()`.
+    """
 
     queues: Sequence[Callable[[], bool]]
     before: Sequence[Callable[[], None]] = ()
@@ -214,7 +223,10 @@ class Scheduler:
 
 
 class BackgroundJob:
-    """Run one batch at a time and keep its database connections thread-local."""
+    """Keep one instance per recurring job. Call `start()` on each pass. It checks for pending work since the previous
+    start time, remembers the new start time and runs one batch in a thread. Calls during an active batch leave it
+    running.
+    """
 
     def __init__(self, name: str):
         self.name = name
@@ -223,6 +235,8 @@ class BackgroundJob:
         self.started: datetime | None = None
 
     def start(self, pending: Callable, run: Callable, after: Callable, *, full: bool):
+        # Start a thread if work is pending and the previous batch has finished. A full check passes `None` instead of the
+        # last start time.
         if self.thread and self.thread.is_alive():
             return
         since = None if full else self.started

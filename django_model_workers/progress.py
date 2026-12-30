@@ -14,6 +14,11 @@ from django.utils import timezone
 
 @dataclass
 class JobQueue:
+    """Create one queue for the job types shown together. Workers call `report()` as counts change. Each report
+    replaces the last sample in the cache or on the process record. The display calls `rows()` to group those
+    samples by operation.
+    """
+
     registry: Callable
     process: Any
     query: Callable
@@ -26,7 +31,7 @@ class JobQueue:
         return tuple(name for name, job in self.registry().items() if job.get("command") and (not scanned or job.get("scan")))
 
     def report(self, key, counts, *, detail="", queued=False):
-        """Report at the point of work, after eligibility checks and lock acquisition."""
+        # Record the latest counts for a job. Mark it as queued until work has actually started.
         if key is None:
             return
         now = time.time()
@@ -59,7 +64,8 @@ class JobQueue:
             caches[self.cache].delete(f"{self.prefix}:{key}")
 
     def rows(self, *, live=False):
-        """One row per operation. The queue also includes work that has not started."""
+        # Return progress grouped by operation. With `live=True`, show only active work that has run for at least three
+        # seconds.
         now = time.time()
         cache = caches[self.cache]
         jobs = self.registry()

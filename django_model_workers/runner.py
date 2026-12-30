@@ -14,7 +14,9 @@ class TaskPolicy(Protocol):
 
 
 class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
-    """Run asynchronous work by ID and record resource usage across batches."""
+    """Create one runner for a batch of asynchronous jobs. `start_task()` records each running task by ID.
+    `wait_for_tasks()` removes finished tasks and calls your `refill()` method when there is room for more work.
+    """
 
     logger = logging.getLogger(__name__)
     task_label = "Task"
@@ -44,8 +46,9 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
     def other_slots(self) -> int:
         return 0
 
+    # api: ignore
     async def heartbeat_active_leases(self) -> None:
-        """Renew the application's active leases before waiting on tasks."""
+        """Override this method to extend database reservations for tasks that are still running."""
 
     async def admission_stopped(self) -> bool:
         return self._signal_abort_requested
@@ -53,8 +56,9 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
     async def wait_for_resource_admission(self) -> bool:
         return not self._resource_deferred
 
+    # api: ignore
     async def refill(self) -> None:
-        """Enqueue the next due tasks when capacity is available."""
+        """Override this method to start more tasks when capacity becomes available."""
 
     async def start_task(
         self,
@@ -63,6 +67,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         *,
         context: Context | None = None,
     ) -> asyncio.Task[None] | None:
+        """Start one coroutine and track it by ID. Return the new task, or `None` if that ID is already running."""
         task = self.tasks.get(task_id)
         if task is not None and not task.done():
             return None
@@ -85,6 +90,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         return task
 
     async def stop_tasks(self) -> None:
+        """Allow running tasks up to five seconds to finish, then cancel any still running. An abort skips the wait."""
         if not self.tasks:
             return
         tasks = list(self.tasks.values())
@@ -100,6 +106,9 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
 
     async def wait_for_tasks(self, *, refill: Callable[[], Awaitable[None]] | None = None) -> bool:
         # Report when cancelled work closed admission even if draining raised no error.
+        """Wait for work to finish, calling `refill()` as slots open. Return `True` when the queue is drained. Task
+        failures are raised after other active tasks finish.
+        """
         if refill is None:
             refill = self.refill
         task_errors: list[Exception] = []
@@ -280,6 +289,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         self._warmup_task_id = None
 
     async def drain_tasks(self) -> None:
+        # Wait for the current tasks to finish without starting more. Raise any errors after all tasks have settled.
         task_errors: list[Exception] = []
         while self.tasks:
             done, _pending = await asyncio.wait(list(self.tasks.values()), return_when=asyncio.FIRST_COMPLETED)

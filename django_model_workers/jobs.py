@@ -8,7 +8,10 @@ from . import ACTIVE_STATE_LEASE_SECONDS
 
 
 def run_next_job(jobs, *, running, registry, prepare, cwd, scan_command=None, invalid_request="Invalid worker request.") -> None:
-    """Start one eligible process. The project defines eligible rows and trusted command prefixes."""
+    """Call during a scheduling pass to launch one queued command. The worker reserves the row, checks the command
+    against your registry and starts a child process. The child records the result. Invalid commands and launch
+    failures mark the row as failed.
+    """
     # The idle case needs just the indexed queue lookup. Consult running
     # commands and register a parent only when there is work to launch.
     if not jobs.exists():

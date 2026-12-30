@@ -28,6 +28,10 @@ def _known_actor(attributes):
 
 
 class RequestActivity:
+    """Wrap the server application with `observe()` at startup. As requests arrive, send responses and finish cleanup,
+    the wrapper updates in-memory counts for each request group. Read `counts()` to see where requests are waiting.
+    """
+
     def __init__(self, *, families, classify, key: str, timeout_key: str, exclude=(), fixed=()):
         self.key = key
         self.timeout_key = timeout_key
@@ -40,11 +44,12 @@ class RequestActivity:
         self.totals = {(family, stage): [0, 0] for family in families for stage in _STAGES}
 
     def counts(self):
+        # Return the current number of requests in each group and response stage.
         with self.lock:
             return {f"{family}.{stage}": sum(counts) for (family, stage), counts in self.totals.items()}
 
     def disconnect_cleanup(self, now, families):
-        """Report exact counts, with age from the existing bounded sample."""
+        # Report exact counts, with age from the existing bounded sample.
         with self.lock:
             count = sum(counts[1] for (family, _), counts in self.totals.items() if family in families)
             oldest = (
@@ -58,7 +63,7 @@ class RequestActivity:
         return {"count": count, "oldest_sample_ms": round(max(0, now - oldest) * 1000, 1) if oldest is not None else None}
 
     def bind(self, request):
-        """Track a weak reference only; don't keep Django requests alive."""
+        # Track a weak reference only; don't keep Django requests alive.
         activity = request.scope.get(self.key)
         if not isinstance(activity, _Activity):
             return
@@ -75,7 +80,7 @@ class RequestActivity:
             self.requests[activity] = ref(request)
 
     def sampled_requests(self):
-        """Return bounded scalar route information for existing RSS warnings only."""
+        # Return bounded scalar route information for existing RSS warnings only.
         with self.lock:
             entries = [(weak_request, activity.family, activity.stage) for activity, weak_request in self.requests.items()]
         result = []
@@ -98,14 +103,14 @@ class RequestActivity:
         return result
 
     def slow_pending_requests(self, now) -> int:
-        """Count connected requests still waiting a second for their first headers."""
+        # Count connected requests still waiting a second for their first headers.
         with self.lock:
             return sum(
                 entry.stage == "pending" and entry.disconnected_at is None and now - entry.started_at >= 1.0 for entry in self.requests
             )
 
     def pending(self, now, classify):
-        """Use the existing weak sample, never resolving a view or parsing its query."""
+        # Use the existing weak sample, never resolving a view or parsing its query.
         with self.lock:
             entries = [
                 (weak_request, activity.family, activity.started_at)
@@ -123,6 +128,7 @@ class RequestActivity:
         return _Activity(self, family)
 
     def observe(self, application):
+        # Wrap an ASGI application to track requests until the application finishes cleanup.
         return RequestActivityObserver(application, self)
 
     def mark(self, scope, family):
@@ -132,7 +138,7 @@ class RequestActivity:
 
 
 class _Activity:
-    """Only fixed labels; never retain a scope, request, task or body."""
+    # Only fixed labels; never retain a scope, request, task or body.
 
     def __init__(self, observer, family):
         self.observer = observer
@@ -169,12 +175,11 @@ class _Activity:
 
 
 class RequestActivityObserver:
-    """Observe until application cleanup finishes, including suspended streams.
-
-    No per-request logs, body inspection or extra receive calls. The memory
-    observer reads counters and a capped weak sample only when reporting growth.
-    Stages describe ASGI messages, not proof that bytes reached a client.
-    """
+    # Observe until application cleanup finishes, including suspended streams.
+    #
+    # No per-request logs, body inspection or extra receive calls. The memory
+    # observer reads counters and a capped weak sample only when reporting growth.
+    # Stages describe ASGI messages, not proof that bytes reached a client.
 
     def __init__(self, application, observer):
         self.observer = observer

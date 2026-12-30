@@ -11,7 +11,10 @@ from .resource_admission import RESOURCE_RECHECK_SECONDS, ResourceAdmission
 
 
 class WorkerApplication(ABC):
-    """Initialize and close each spawned worker through ASGI lifespan."""
+    """Subclass this for each server worker. At startup the server calls `load()` to create the application. The worker
+    samples available resources and adjusts the application’s request limit while it runs. At shutdown it stops
+    sampling and calls `shutdown()`.
+    """
 
     observer = MemoryObserver
 

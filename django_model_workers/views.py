@@ -67,7 +67,9 @@ def obj_to_yaml(obj: Any, indent: int = 0) -> str:
 
 
 class WorkerViews:
-    """Bind a read-only process source and log directory to protected Django views."""
+    """Create these views when registering the worker and log pages in Django admin. On each request the supplied
+    access check runs before the view reads Supervisor status, process records or log files.
+    """
 
     def __init__(
         self,

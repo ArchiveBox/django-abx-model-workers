@@ -14,6 +14,7 @@ from .resource_admission import ResourceAdmission
 
 
 def read_checkpoint(path):
+    # Load scan progress from JSON, returning an empty dictionary for a missing or invalid file.
     try:
         data = json.loads(path.read_bytes())
         return data if isinstance(data, dict) else {}
@@ -23,6 +24,7 @@ def read_checkpoint(path):
 
 
 def save_checkpoint(path, completed):
+    # Write scan progress atomically, or remove the checkpoint when the supplied dictionary is empty.
     from atomicwrites import atomic_write
 
     if not completed:
@@ -34,6 +36,11 @@ def save_checkpoint(path, completed):
 
 
 class Scanner:
+    """Create one scanner per checkpoint file. Each pass gives your scan functions the previous state and a shared work
+    budget. They update the state and report how much work they did. The scanner saves the new state as JSON so the
+    next pass can continue where it stopped.
+    """
+
     def __init__(
         self,
         checkpoint: Path | Callable[[], Path],
@@ -73,6 +80,7 @@ class Scanner:
     def start(self, config=None, state=None, *, history=True):
         # A daemon can re-enter its loop after a database disconnect. Keep
         # ownership here so a stalled mount cannot accumulate scanner threads.
+        """Start a background scan unless the previous one is still running."""
         with self._lock:
             if self.thread is not None and self.thread.is_alive():
                 return
@@ -86,7 +94,7 @@ class Scanner:
             self.thread.start()
 
     def __call__(self, listings: dict | None = None, *, config=None, state=None, history=True) -> None:
-        """Run one bounded pass in the orchestrator's background thread."""
+        # Run a single scan in the calling thread and save progress for the next pass.
         checkpoint = self.checkpoint() if callable(self.checkpoint) else self.checkpoint
         logger = self.logger
         busy_timeout = None

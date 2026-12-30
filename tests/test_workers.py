@@ -167,3 +167,97 @@ def test_daemon_picks_up_a_scan_and_shuts_down(tmp_path):
         run_pending(run_next, daemon=True, idle_seconds=0.2, scanner=scanner, check_shutdown=check_shutdown)
     assert not Package.get_queue().exists()
     assert Package.objects.get(name="Django").version == version("Django")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_ordered_queues_process_installed_packages(tmp_path):
+    from django_model_workers.scheduler import ModelQueue, Scheduler
+
+    def record(row):
+        if not row.claim_processing_lock():
+            return False
+        return row.update_and_requeue(version=version(row.name), status="sealed", retry_at=None)
+
+    queue = ModelQueue(Package, record)
+    Package.objects.create(name="asgiref")
+    Package.objects.create(name="Django")
+    ledger = tmp_path / "versions.txt"
+
+    def publish():
+        # Publish a complete inventory only on a pass with no remaining work.
+        ledger.write_text("\n".join(Package.objects.order_by("-pk").values_list("version", flat=True)))
+
+    scheduler = Scheduler(queues=(lambda: queue.run_due(queue.due(name="Django")), lambda: queue.run_due(queue.due())), idle=(publish,))
+    assert scheduler()
+    assert Package.objects.get(name="Django").version == version("Django")
+    assert Package.objects.get(name="asgiref").version == ""
+    assert not ledger.exists()
+    assert run_pending(scheduler) == 0
+    assert ledger.read_text().splitlines() == [version("Django"), version("asgiref")]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_package_group_records_files_and_closes_report(tmp_path, explicit):
+    from django_model_workers.groups import GroupRunner
+    from django_model_workers.resource_admission import ResourceAdmission
+
+    class Packages(GroupRunner[tuple[str, ...], str, int]):
+        def limits(self, config):
+            return config, 0, 0
+
+        def configuration(self):
+            return 2
+
+        def defer(self, **options):
+            return self.admission.resource_pressure() is not None
+
+        def pending(self, active, slots):
+            return [name for name in self.group if name not in active and name not in files][:slots]
+
+        async def enqueue(self, key):
+            async def inspect():
+                package = await asyncio.to_thread(distribution, key)
+                files[key] = len(package.files)
+
+            await self.start_task(key, inspect)
+
+    class Limits:
+        initial = 1
+        refill = None
+
+        def active(self, tracked):
+            return tracked
+
+        def update_limits(self, config):
+            self.window = config
+
+        def capacity(self, tracked, window):
+            return tracked, min(self.window, window) - tracked
+
+        async def first_batch(self, ids, slots, pending):
+            return ids[:slots]
+
+    files = {}
+    slots = {}
+    names = ("Django", "asgiref", "sqlparse")
+    runner = Packages(names, group_id="packages", admission=ResourceAdmission(), slots=slots)
+    runner.algorithm = Limits()
+    runner.max_concurrent_tasks = runner.configuration()
+    report = tmp_path / "packages.txt"
+    output = report.open("w")
+
+    async def load():
+        return runner.group
+
+    async def execute(packages):
+        await runner.run_batch(packages, runner.configuration(), explicit=explicit, first=[])
+
+    async def stop():
+        output.writelines(f"{name} {files[name]}\n" for name in sorted(files))
+
+    async def close():
+        output.close()
+
+    runner.run_group(lambda: runner.run_services(load=load, execute=execute, stop=stop, close=close))
+    assert output.closed and not slots and not runner.tasks
+    assert report.read_text().splitlines() == [f"{name} {len(distribution(name).files)}" for name in sorted(names)]

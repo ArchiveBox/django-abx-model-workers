@@ -2,12 +2,18 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import Context
-from typing import Any
+from typing import Any, Protocol
 
 from .resource_admission import RESOURCE_RECHECK_SECONDS, ProcessTreeMemorySample, ResourceAdmission
 
 
-class TaskRunner:
+class TaskPolicy(Protocol):
+    refill: asyncio.Event | None
+
+    def active(self, tracked: int, /) -> int: ...
+
+
+class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
     """Run asynchronous work by ID and record resource usage across batches."""
 
     logger = logging.getLogger(__name__)
@@ -16,7 +22,7 @@ class TaskRunner:
 
     def __init__(self, admission: ResourceAdmission | None = None) -> None:
         self.admission = admission or ResourceAdmission()
-        self.algorithm: Any = None
+        self.algorithm: Policy | None = None
         self._requeue_on_pressure = False
         self._signal_abort_requested = False
         self.tasks: dict[str, asyncio.Task[None]] = {}

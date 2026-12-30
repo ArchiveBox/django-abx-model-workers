@@ -15,6 +15,10 @@ dependencies = [
 [project.urls]
 Source = "https://github.com/ArchiveBox/django-model-workers"
 
+[project.optional-dependencies]
+admin = ["django-admin-data-views>=0.4.1"]
+
+
 [dependency-groups]
 dev = ["pytest>=8", "pytest-django", "ruff", "pyright", "django-stubs", "psycopg[binary]>=3.2"]
 

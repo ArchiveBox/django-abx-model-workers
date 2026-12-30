@@ -41,6 +41,19 @@ wheels = [
 ]
 
 [[package]]
+name = "django-admin-data-views"
+version = "0.4.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "django" },
+    { name = "django-settings-holder" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2b/b2/f0f5c8541b085ec81d8486c1baa6d60d9082df37592b5049e3acc21803c5/django_admin_data_views-0.4.4.tar.gz", hash = "sha256:2577a1632f6f3a85e2452fb52512bd256950b5b76fd7a7aa3729d252008bf6dc", size = 9429, upload-time = "2026-10-09T10:36:07.763Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/87/04/27ea0b894e43d0a3159a4552dc73c346b8fdd68b539daf66fbc33205afcd/django_admin_data_views-0.4.4-py3-none-any.whl", hash = "sha256:1c9ee15be40e2ca27c2b45d0e739196758932b1acf81fabc51a18bc80ae9ec5b", size = 13915, upload-time = "2026-10-09T10:36:06.912Z" },
+]
+
+[[package]]
 name = "django-model-workers"
 version = "0.1.0"
 source = { editable = "." }
@@ -48,6 +61,11 @@ dependencies = [
     { name = "atomicwrites" },
     { name = "django" },
     { name = "psutil" },
+]
+
+[package.optional-dependencies]
+admin = [
+    { name = "django-admin-data-views" },
 ]
 
 [package.dev-dependencies]
@@ -64,8 +82,10 @@ dev = [
 requires-dist = [
     { name = "atomicwrites", specifier = ">=1.4.1" },
     { name = "django", specifier = ">=5.2" },
+    { name = "django-admin-data-views", marker = "extra == 'admin'", specifier = ">=0.4.1" },
     { name = "psutil", specifier = ">=6" },
 ]
+provides-extras = ["admin"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -75,6 +95,18 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-django" },
     { name = "ruff" },
+]
+
+[[package]]
+name = "django-settings-holder"
+version = "0.3.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "django" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a0/51/f988128111c1c53c2a89a1537007e7428169eed276d1d4c4d91e84882cf2/django_settings_holder-0.3.1.tar.gz", hash = "sha256:a0dfbc6adf8c1de70d026bd65358eebc016d6e3585c5934bf4216f30997b99bf", size = 6096, upload-time = "2026-10-09T11:49:39.44Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a8/92/01d9c981d39318858eb7e078bcce06c26217e8adac1694cc266a5f6b0847/django_settings_holder-0.3.1-py3-none-any.whl", hash = "sha256:3fdbf72ada0b181dc43bf15578ec08905a50869d31a45a884e69242c0577b1a0", size = 7511, upload-time = "2026-10-09T11:49:38.602Z" },
 ]
 
 [[package]]

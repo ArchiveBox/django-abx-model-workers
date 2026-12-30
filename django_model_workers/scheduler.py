@@ -1,12 +1,15 @@
 """Dispatch due rows, recover interrupted jobs and wake on newly submitted work."""
 
 import logging
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing, nullcontext
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
 
+from django.db.models import Model, QuerySet
 from django.utils import timezone
 
 from .scanner import Scanner
@@ -161,3 +164,84 @@ def run_pending(
             wait(pass_started, idle_seconds)
         else:
             time.sleep(idle_seconds)
+
+
+@dataclass
+class ModelQueue[Row: Model]:
+    """Read fresh rows after selection. The handler owns the conditional claim."""
+
+    model: type[Row]
+    process: Callable[[Row], bool]
+    select: Callable = first_due_id
+    owned: Callable[[Row], bool] | None = None
+
+    def run_id(self, pk, *, allowed: Callable[[], bool] | None = None) -> bool:
+        if pk is None:
+            return False
+        row = self.model._default_manager.filter(pk=pk).first()
+        # A deleted row or another runner's successful claim changes the
+        # next selection. A busy row still visible to us must not spin.
+        if row is None:
+            return True
+        if allowed is not None and not allowed():
+            return False
+        return self.process(row) or bool(self.owned and self.owned(row))
+
+    def run_due(self, queryset: QuerySet[Row], *, allowed: Callable[[], bool] | None = None, **selection) -> bool:
+        return self.run_id(self.select(queryset, **selection), allowed=allowed)
+
+    def due(self, **scope) -> QuerySet[Row]:
+        return self.model._default_manager.filter(retry_at__lte=timezone.now(), **scope)
+
+
+@dataclass
+class Scheduler:
+    """Poll in registration order. Restart after the first service that did work."""
+
+    queues: Sequence[Callable[[], bool]]
+    before: Sequence[Callable[[], None]] = ()
+    idle: Sequence[Callable[[], None]] = ()
+
+    def __call__(self) -> bool:
+        for service in self.before:
+            service()
+        for queue in self.queues:
+            if queue():
+                return True
+        for service in self.idle:
+            service()
+        return False
+
+
+class BackgroundJob:
+    """Run one batch at a time and keep its database connections thread-local."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.thread: threading.Thread | None = None
+        self.active = threading.Event()
+        self.started: datetime | None = None
+
+    def start(self, pending: Callable, run: Callable, after: Callable, *, full: bool):
+        if self.thread and self.thread.is_alive():
+            return
+        since = None if full else self.started
+        if not pending(since):
+            return
+        self.started = timezone.now()
+
+        def execute():
+            from django.db import connections
+
+            try:
+                try:
+                    run(since)
+                finally:
+                    self.active.clear()
+                after()
+            finally:
+                connections.close_all()
+
+        self.thread = threading.Thread(target=execute, name=self.name, daemon=True)
+        self.active.set()
+        self.thread.start()

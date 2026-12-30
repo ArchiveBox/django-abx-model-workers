@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: |
-          uv sync --locked --no-install-project
+          uv sync --locked --no-install-project --extra admin
           uv run --no-sync ruff check
           uv run --no-sync ruff format --check
           uv run --no-sync pyright django_model_workers

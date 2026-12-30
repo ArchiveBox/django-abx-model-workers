@@ -155,7 +155,10 @@ class ResourceAdmission:
     cgroup_paths: Callable[[], list[Path]] = staticmethod(list)
     read_pressure: Callable[[Path, str], tuple[int, float]] | None = None
     minimum_free: Callable[[], int] = staticmethod(int)
-    slow_pending_requests = staticmethod(lambda now: 0)
+
+    @staticmethod
+    def slow_pending_requests(now) -> int:
+        return 0
 
     @staticmethod
     def cpu_capacity() -> float:
@@ -182,6 +185,70 @@ class ResourceAdmission:
         self._tree_sample: ProcessTreeMemorySample | None = None
         self._concurrency = 1
         self._last_growth = float("-inf")
+
+    def defer(
+        self,
+        group,
+        children,
+        *,
+        runnable,
+        minimum_free: Callable[[], int],
+        excluded=(),
+        active=None,
+        required_memory=None,
+        claimed=None,
+        requeue=True,
+        pressure_reason=None,
+        logger=logging.getLogger(__name__),
+        message="Admission deferred for group %s: %s",
+    ) -> bool:
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        if group.status not in (group.StatusChoices.QUEUED, group.StatusChoices.STARTED):
+            return False
+        reason = pressure_reason
+        if reason is None:
+            if required_memory is None:
+                required_memory = task_memory_requirement(
+                    self.observed_task_cost or 0,
+                    active=bool(excluded),
+                )
+            reason = self.resource_pressure(
+                active_tasks=len(excluded) if active is None else active,
+                required_memory=required_memory,
+                minimum_free=minimum_free(),
+            )
+        if reason is None:
+            return False
+        io_stall = self.io_stall_diagnostic if "io stalls" in reason.split(", ") else ""
+        pending = children.filter(status__in=runnable).exclude(id__in=excluded)
+        if children.exists() and not pending.exists():
+            return False
+        logger.warning(
+            message,
+            group.id,
+            f"{reason}; {io_stall}" if io_stall else reason,
+        )
+        if not requeue:
+            # The foreground runner still owns this group. Moving its due work
+            # into the future can make the queue look empty as soon as pressure clears.
+            return True
+        now = timezone.now()
+        retry_at = now + timedelta(seconds=RESOURCE_RECHECK_SECONDS)
+        # Conditional short updates cannot resurrect a concurrent pause/cancel.
+        type(group).objects.filter(id=group.id, status__in=[group.StatusChoices.QUEUED, group.StatusChoices.STARTED]).update(
+            retry_at=retry_at,
+            modified_at=now,
+        )
+        pending.filter(retry_at__lte=now).update(retry_at=retry_at, modified_at=now)
+        if claimed is not None:
+            # Initial admission started no work. Release only this scheduler claim,
+            # not another live owner, changed lease, or concurrently paused row.
+            key, status, owned_retry_at = claimed
+            pending.filter(pk=key, status=status, retry_at=owned_retry_at).update(retry_at=retry_at, modified_at=now)
+        return True
 
     def task_limit(self, configured: int) -> int:
         cpus = max(1, math.ceil(self.cpu_capacity()))

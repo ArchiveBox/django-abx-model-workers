@@ -154,7 +154,7 @@ class ResourceAdmission:
     # used by their HTTP workers. The defaults use the process CPU affinity.
     cgroup_paths: Callable[[], list[Path]] = staticmethod(list)
     read_pressure: Callable[[Path, str], tuple[int, float]] | None = None
-    minimum_free = staticmethod(int)
+    minimum_free: Callable[[], int] = staticmethod(int)
     slow_pending_requests = staticmethod(lambda now: 0)
 
     @staticmethod

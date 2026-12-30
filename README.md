@@ -84,7 +84,33 @@ flowchart LR
 
 ## API Reference
 
-[`WorkerApplication`](#workerapplication) · [`renew_process_claim`](#renew_process_claim) · [`GroupRunner`](#grouprunner) · [`run_next_job`](#run_next_job) · [`ModelWithQueue`](#modelwithqueue) · [`JobQueue`](#jobqueue) · [`RequestActivity`](#requestactivity) · [`ResourceAdmission`](#resourceadmission) · [`TaskRunner`](#taskrunner) · [`Scanner`](#scanner) · [`run_pending`](#run_pending) · [`ModelQueue`](#modelqueue) · [`Scheduler`](#scheduler) · [`BackgroundJob`](#backgroundjob) · [`WorkerViews`](#workerviews)
+[Worker and log pages](#worker-and-log-pages) · [`WorkerApplication`](#workerapplication) · [`renew_process_claim`](#renew_process_claim) · [`GroupRunner`](#grouprunner) · [`run_next_job`](#run_next_job) · [`ModelWithQueue`](#modelwithqueue) · [`JobQueue`](#jobqueue) · [`RequestActivity`](#requestactivity) · [`ResourceAdmission`](#resourceadmission) · [`TaskRunner`](#taskrunner) · [`Scanner`](#scanner) · [`run_pending`](#run_pending) · [`ModelQueue`](#modelqueue) · [`Scheduler`](#scheduler) · [`BackgroundJob`](#backgroundjob) · [`WorkerViews`](#workerviews)
+
+### Worker and log pages
+
+Create one `WorkerViews` instance and register its four views with `django-admin-data-views`.
+Choose the route prefixes in your admin settings. For example, with `workers/` and `logs/`
+the [views](django_model_workers/views.py) handle these requests.
+
+#### `GET workers/`
+
+`worker_list_view` reads the current Supervisor status and links process IDs to their records
+and log files. When Supervisor is stopped, the table is empty.
+
+#### `GET workers/<str:key>/`
+
+`worker_detail_view` reads the named worker’s configuration, uptime and recent output.
+Use the manager name as `key` to inspect Supervisor itself.
+
+#### `GET logs/`
+
+`log_list_view` lists `.log` files in the configured directory, newest first.
+It reads the last nonempty line from the final kilobyte of each file.
+
+#### `GET logs/<str:key>/`
+
+`log_detail_view` reads the selected file’s size, last 20 lines and up to 100 KB of recent text.
+Workers write the logs. The view reads them after your `protect` decorator grants access.
 
 ### `WorkerApplication`
 

@@ -12,14 +12,9 @@ from typing import Any, Literal, NamedTuple, Protocol, TypedDict, cast
 from uuid import UUID
 
 from django.core.cache import caches
-from django.db.models import QuerySet
+from django.db.models import Model, QuerySet
 from django_live_progress.metrics import sample_usage
 from django_live_progress.views import cached_counts
-
-
-class Machine(Protocol):
-    @property
-    def id(self) -> UUID | str | int: ...
 
 
 class RunnerStatus(NamedTuple):
@@ -30,14 +25,14 @@ class RunnerStatus(NamedTuple):
 
 def runner_status(
     *,
-    current_machine: Callable[[], Machine | None],
+    current_machine: Callable[[], Model | None],
     processes: QuerySet,
     machines: Callable[[], QuerySet],
     cache_key: str | None = None,
 ) -> RunnerStatus:
     def read() -> RunnerStatus:
         machine = current_machine()
-        machine_id = machine.id if machine is not None else None
+        machine_id = machine.pk if machine is not None else None
         # Validate just the newest candidate with the process model's PID,
         # start time and namespace checks. A stale row cannot prove liveness.
         process = (

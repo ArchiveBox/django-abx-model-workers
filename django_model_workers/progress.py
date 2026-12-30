@@ -2,14 +2,31 @@
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime
+from typing import Any, Protocol
 
 from django.core.cache import caches
-from django.db.models import Case, Count, IntegerField, Q, Value, When
+from django.db.models import Case, Count, IntegerField, Q, QuerySet, Value, When
 from django.utils import timezone
+
+
+class JobQuery(Protocol):
+    def __call__(
+        self,
+        kinds: tuple[str, ...],
+        /,
+        *,
+        statuses: tuple[str, ...],
+        claimed_at: datetime | None = None,
+        include_shared: bool,
+    ) -> QuerySet: ...
+
+
+class Process(Protocol):
+    stdout: str
 
 
 @dataclass
@@ -19,15 +36,17 @@ class JobQueue:
     samples by operation.
     """
 
-    registry: Callable
-    process: Any
-    query: Callable
-    count: Callable
+    registry: Callable[[], Mapping[str, Mapping[str, Any]]]
+    process: type[Process]
+    query: JobQuery
+    count: Callable[[Mapping[str, Any], Sequence[str], bool], int]
     resuming: Q
+    queued_status: str = "queued"
+    running_status: str = "running"
     cache: str = "default"
     prefix: str = "job"
 
-    def worker_types(self, *, scanned=False):
+    def worker_types(self, *, scanned: bool = False) -> tuple[str, ...]:
         return tuple(name for name, job in self.registry().items() if job.get("command") and (not scanned or job.get("scan")))
 
     def report(self, key, counts, *, detail="", queued=False):
@@ -94,7 +113,7 @@ class JobQueue:
         # a renewable claim include the same sample in their existing heartbeat.
         # Never select arbitrary stdout or a list of item IDs on a live poll.
         leased = tuple(kind for kind, job in jobs.items() if job.get("leased") and "label" in job)
-        pending, running = self.process.StatusChoices.QUEUED, self.process.StatusChoices.RUNNING
+        pending, running = self.queued_status, self.running_status
         active = self.query(
             (*self.worker_types(), *leased),
             statuses=(pending, running),
@@ -147,9 +166,9 @@ class JobQueue:
                 row["unit"] = jobs[kind].get("queued_unit", row["unit"])
         return [rows[kind] for kind in jobs if kind in rows]
 
-    def pending(self):
+    def pending(self) -> QuerySet:
         return (
-            self.query(self.worker_types(), statuses=("queued",), include_shared=True)
+            self.query(self.worker_types(), statuses=(self.queued_status,), include_shared=True)
             .filter(retry_at__lte=timezone.now())
             .order_by(
                 Case(

@@ -5,6 +5,8 @@ from threading import Event
 from time import monotonic
 
 import pytest
+from asgiref.sync import sync_to_async
+from django.db import connections
 from django.utils import timezone
 from inventory.models import Package, find_packages, run_next
 
@@ -196,8 +198,10 @@ def test_ordered_queues_process_installed_packages(tmp_path):
     assert ledger.read_text().splitlines() == [version("Django"), version("asgiref")]
 
 
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("explicit", [False, True])
-def test_package_group_records_files_and_closes_report(tmp_path, explicit):
+@pytest.mark.parametrize("takeover", [False, True])
+def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeover):
     from django_model_workers.groups import GroupRunner
     from django_model_workers.resource_admission import ResourceAdmission
 
@@ -258,6 +262,36 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit):
     async def close():
         output.close()
 
-    runner.run_group(lambda: runner.run_services(load=load, execute=execute, stop=stop, close=close))
+    row = Package.objects.create(name="Django")
+    assert row.claim_processing_lock(lock_seconds=30, refresh=True)
+    owner = Package.objects.filter(pk=row.pk, status="queued")
+    published = report.with_suffix(".ready")
+
+    async def finish():
+        assert output.closed
+        if takeover:
+            # Lose the lease during an awaited release step. Only the new
+            # owner may publish a report after the heartbeat observes this.
+            try:
+                await owner.aupdate(status="sealed", retry_at=None)
+            finally:
+                # The async ORM uses its own connection on the shared executor.
+                await sync_to_async(connections.close_all)()
+            assert await asyncio.to_thread(lost.wait, 5)
+
+    async def publish():
+        published.hardlink_to(report)
+
+    def run():
+        runner.run_group(lambda: runner.run_services(load=load, execute=execute, stop=stop, close=close, release=(finish, publish)))
+
+    if takeover:
+        with pytest.raises(RuntimeError, match="lost ownership"):
+            with renew_process_claim(owner, name="inventory", interval=0.1, lost_message="lost ownership") as lost:
+                run()
+        assert not published.exists()
+    else:
+        run()
+        assert published.samefile(report)
     assert output.closed and not slots and not runner.tasks
     assert report.read_text().splitlines() == [f"{name} {len(distribution(name).files)}" for name in sorted(names)]

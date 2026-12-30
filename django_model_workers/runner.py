@@ -25,9 +25,10 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
     def __init__(self, admission: ResourceAdmission | None = None) -> None:
         self.admission = admission or ResourceAdmission()
         self.algorithm: Policy | None = None
-        self._requeue_on_pressure = False
-        self._signal_abort_requested = False
+        self.requeue_on_pressure = False
+        self.signal_abort_requested = False
         self.tasks: dict[str, asyncio.Task[None]] = {}
+        self.stopping: set[str] = set()
         self.max_concurrent_tasks = 1
         self._warmup_task_id: str | None = None
         self._memory_baseline: int | None = None
@@ -36,7 +37,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         self._memory_overlap: set[str] = set()
         self._memory_peak_sample: tuple[ProcessTreeMemorySample, int, int, int | None] | None = None
         self._observed_task_cost: int | None = None
-        self._resource_deferred = False
+        self.resource_deferred = False
         self._initial_task_admitted = False
 
     @staticmethod
@@ -51,10 +52,10 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         """Override this method to extend database reservations for tasks that are still running."""
 
     async def admission_stopped(self) -> bool:
-        return self._signal_abort_requested
+        return self.signal_abort_requested
 
     async def wait_for_resource_admission(self) -> bool:
-        return not self._resource_deferred
+        return not self.resource_deferred
 
     # api: ignore
     async def refill(self) -> None:
@@ -87,14 +88,27 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         self._initial_task_admitted = False
         self.tasks[task_id] = task
 
+        def forget(owner: asyncio.Task[None]) -> None:
+            # A late callback must not clear a replacement task's stop request.
+            if self.tasks.get(task_id) in (None, owner):
+                self.stopping.discard(task_id)
+
+        task.add_done_callback(forget)
         return task
+
+    def stop_task(self, task_id: str) -> bool:
+        task = self.tasks.get(task_id)
+        if task is None or task.done() or task_id in self.stopping:
+            return False
+        self.stopping.add(task_id)
+        return True
 
     async def stop_tasks(self) -> None:
         """Allow running tasks up to five seconds to finish, then cancel any still running. An abort skips the wait."""
         if not self.tasks:
             return
         tasks = list(self.tasks.values())
-        if self._signal_abort_requested:
+        if self.signal_abort_requested:
             done = {task for task in tasks if task.done()}
             pending = set(tasks) - done
         else:
@@ -138,10 +152,10 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
                     raise ExceptionGroup(self.error_message, task_errors)
                 if stop_scheduling:
                     return False
-                if self._resource_deferred and not await self.wait_for_resource_admission():
+                if self.resource_deferred and not await self.wait_for_resource_admission():
                     return False
                 await refill()
-                if self._resource_deferred and not self._requeue_on_pressure:
+                if self.resource_deferred and not self.requeue_on_pressure:
                     continue
                 if not self.tasks:
                     return True

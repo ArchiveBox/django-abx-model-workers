@@ -1,6 +1,8 @@
+import inspect
 import logging
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.db import models
@@ -86,6 +88,53 @@ class ModelWithQueue(models.Model):
     @STATE.setter
     def STATE(self, value: str) -> None:
         self.status = value
+
+    warn_on_save_outside_runner: ClassVar[bool] = False
+    queue_logger: ClassVar[logging.Logger] = logger
+    package_root: ClassVar[Path] = Path(__file__).resolve().parent
+
+    @staticmethod
+    def outside_runner() -> tuple[str, str | None] | None:
+        return None
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if self.warn_on_save_outside_runner and not self._state.adding and (identity := self.outside_runner()):
+            process_type, root_type = identity
+            root = self.package_root
+            caller = "<unknown>"
+            frame = inspect.currentframe()
+            frame = frame.f_back if frame is not None else None
+            try:
+                while frame is not None:
+                    frame_path = Path(frame.f_code.co_filename).resolve()
+                    if frame_path == Path(__file__).resolve():
+                        frame = frame.f_back
+                        continue
+                    if frame_path.is_relative_to(root) and frame_path.name == "models.py" and frame.f_code.co_name == "save":
+                        frame = frame.f_back
+                        continue
+                    if "site-packages" in frame_path.parts:
+                        frame = frame.f_back
+                        continue
+                    try:
+                        caller_path = frame_path.relative_to(root.parent)
+                    except ValueError:
+                        caller_path = frame_path
+                    caller = f"{caller_path}:{frame.f_lineno}"
+                    break
+            finally:
+                del frame
+            self.queue_logger.warning(
+                "%s.save() outside runner process: id=%s status=%s retry_at=%s process=%s root=%s caller=%s",
+                type(self).__name__,
+                self.pk,
+                self.status,
+                self.retry_at,
+                process_type,
+                root_type,
+                caller,
+            )
+        super().save(*args, **kwargs)
 
     def bump_retry_at(self, seconds: int = 10) -> None:
         self.retry_at = timezone.now() + timedelta(seconds=seconds)
@@ -181,13 +230,17 @@ class ModelWithQueue(models.Model):
             cast(Any, obj).modified_at = now
         return updated == 1
 
-    def claim_processing_lock(self, lock_seconds: int = ACTIVE_STATE_LEASE_SECONDS) -> bool:
+    def claim_processing_lock(self, lock_seconds: int = ACTIVE_STATE_LEASE_SECONDS, *, refresh: bool = False) -> bool:
         """Reserve a due job for 60 seconds by default. Start work only if this returns `True`. Another worker can retry
         after the deadline if the first one stops.
         """
         if self.status in self.FINAL_STATES or self.retry_at is None:
             return False
-        return type(self).claim_for_worker(self, lock_seconds=lock_seconds)
+        if not type(self).claim_for_worker(self, lock_seconds=lock_seconds):
+            return False
+        if refresh:
+            self.refresh_from_db()
+        return True
 
     @classmethod
     def extend_choices(cls, base_choices: type[models.TextChoices]):

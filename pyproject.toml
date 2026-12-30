@@ -17,10 +17,10 @@ Source = "https://github.com/ArchiveBox/django-model-workers"
 
 [project.optional-dependencies]
 admin = ["django-admin-data-views>=0.4.1"]
-
+live = ["django-live-progress>=0.1.0"]
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-django", "ruff", "pyright", "django-stubs", "psycopg[binary]>=3.2"]
+dev = ["django-live-progress", "pytest>=8", "pytest-django", "ruff", "pyright", "django-stubs", "psycopg[binary]>=3.2"]
 
 [build-system]
 requires = ["uv_build>=0.11.11,<0.14.0"]
@@ -41,3 +41,6 @@ select = ["E4","E7","E9","F","I"]
 
 [tool.pyright]
 include = ["django_model_workers"]
+
+[tool.uv.sources]
+django-live-progress = { url = "https://github.com/ArchiveBox/django-live-progress/archive/2520691ab70dada86807ca78cf37b7737038c743.tar.gz" }

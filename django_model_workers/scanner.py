@@ -4,9 +4,10 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from pathlib import Path
+from typing import Any, Protocol
 
 from django.db import DatabaseError, connection, connections, transaction
 
@@ -35,6 +36,13 @@ def save_checkpoint(path, completed):
         json.dump(completed, stream, separators=(",", ":"))
 
 
+type Scan = Callable[[dict[str, Any], int, dict | None], int]
+
+
+class RecentScan(Protocol):
+    def __call__(self, config: object, scanner: dict, history: dict | None = None, /) -> int: ...
+
+
 class Scanner:
     """Create one scanner per checkpoint file. Each pass gives your scan functions the previous state and a shared work
     budget. They update the state and report how much work they did. The scanner saves the new state as JSON so the
@@ -44,18 +52,18 @@ class Scanner:
     def __init__(
         self,
         checkpoint: Path | Callable[[], Path],
-        scans: Callable[[], Iterable[Callable]],
+        scans: Callable[[], Iterable[Scan]],
         *,
         interval: int = 1800,
         budget: int = 20,
         settle_seconds: int = 3600,
         admission: ResourceAdmission | None = None,
-        target: Callable | None = None,
-        previous_jobs: Callable | None = None,
+        target: Callable[[], str | None] | None = None,
+        previous_jobs: Callable[[Iterable[str]], Iterable[Mapping[str, object]]] | None = None,
         exited: str = "exited",
-        recent: Callable | None = None,
+        recent: RecentScan | None = None,
         recent_key: str = "recent",
-        close: Callable | None = None,
+        close: Callable[[], None] | None = None,
         name: str = "rescan",
         logger: logging.Logger = logging.getLogger(__name__),
     ):

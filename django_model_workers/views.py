@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import inspect
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from admin_data_views.typing import ItemContext, SectionData, TableContext
 from admin_data_views.utils import ItemLink, render_with_item_view, render_with_table_view
-from django.http import HttpRequest
-from django.utils import timezone
+from django.http import HttpRequest, HttpResponse
 from django.utils.html import format_html
 
 LOG_DETAIL_TAIL_BYTES = 100_000
@@ -66,40 +66,50 @@ def obj_to_yaml(obj: Any, indent: int = 0) -> str:
         return f" {obj!s}"
 
 
+class WorkerInfo(Protocol):
+    name: str
+    process_type: str
+    state: str
+    pid: int | None
+    process_id: str | None
+    uptime: str
+    started: str
+    stopped: str
+    command: str
+    logfile: str
+    log_key: str
+    exit_status: str
+    config: str | dict[str, object]
+    recent_logs: str
+
+
+class WorkerSource(Protocol):
+    manager: str
+
+    def workers(self) -> Sequence[WorkerInfo] | None: ...
+    def worker(self, key: str, *, max_bytes: int) -> WorkerInfo | None: ...
+
+
 class WorkerViews:
     """Create these views when registering the worker and log pages in Django admin. On each request the supplied
-    access check runs before the view reads Supervisor status, process records or log files.
+    access check runs before the view reads worker status, process records or log files.
     """
 
     def __init__(
         self,
         *,
-        protect: Callable,
+        protect: Callable[[Callable[..., HttpResponse]], Callable[..., HttpResponse]],
         logs: Path,
-        parse_date: Callable,
-        supervisor: Callable,
-        worker: Callable,
-        config_file: Callable[[], Path],
-        processes: Callable,
-        process_url: Callable,
-        log_url: Callable,
-        command: str,
-        manager: str,
-        manager_log: str,
-        startup_marker: str,
+        parse_date: Callable[[object], datetime | None],
+        source: WorkerSource,
+        process_url: Callable[[str], str],
+        log_url: Callable[[str], str],
     ):
         self.logs = logs
         self.parse_date = parse_date
-        self.supervisor = supervisor
-        self.worker = worker
-        self.config_file = config_file
-        self.processes = processes
+        self.source = source
         self.process_url = process_url
         self.log_url = log_url
-        self.command = command
-        self.manager = manager
-        self.manager_log = manager_log
-        self.startup_marker = startup_marker
         # The permission check must wrap rendering as well as log and process reads.
         self.worker_list_view = protect(render_with_table_view(self._worker_list))
         self.worker_detail_view = protect(render_with_item_view(self._worker_detail))
@@ -122,72 +132,17 @@ class WorkerViews:
             "Exit Status": [],
         }
 
-        supervisor = self.supervisor()
-        if supervisor is None:
+        workers = self.source.workers()
+        if workers is None:
             return TableContext(
                 title="No running worker processes",
                 table=rows,
             )
 
-        all_config: dict[str, dict[str, object]] = {}
-        config_items = supervisor.getAllConfigInfo()
-        if not isinstance(config_items, list):
-            config_items = []
-        for config_data in config_items:
-            if not isinstance(config_data, dict):
-                continue
-            config_name = config_data.get("name")
-            if not isinstance(config_name, str):
-                continue
-            all_config[config_name] = config_data
-
-        # Collect every PID we plan to show so we can resolve them to Process rows
-        # in a single query. supervisord's per-worker description carries the pid
-        # in the form ``pid 12345, uptime 0:01:23`` (or just the bare ``pid``
-        # placeholder when stopped); we ignore non-numeric values.
-        process_items = supervisor.getAllProcessInfo()
-        if not isinstance(process_items, list):
-            process_items = []
-
-        def _parse_worker_pid_and_uptime(description: str) -> tuple[int | None, str]:
-            body = description.replace("pid ", "", 1)
-            pid_part, _, uptime_part = body.partition(", uptime ")
-            try:
-                return int(pid_part.strip()), uptime_part.strip()
-            except ValueError:
-                return None, ""
-
-        pids: set[int] = set()
-        supervisor_pid = supervisor.getPID()
-        if isinstance(supervisor_pid, int):
-            pids.add(supervisor_pid)
-        for proc_data in process_items:
-            if not isinstance(proc_data, dict):
-                continue
-            pid_int, _ = _parse_worker_pid_and_uptime(str(proc_data.get("description") or ""))
-            if pid_int is not None:
-                pids.add(pid_int)
-
-        pid_to_process_id: dict[int, str] = {}
-        pid_to_process_type: dict[int, str] = {}
-        if pids:
-            try:
-                for row in (
-                    self.processes().filter(pid__in=pids).order_by("pid", "-started_at", "-created_at").only("id", "pid", "process_type")
-                ):
-                    if row.pid in pid_to_process_id:
-                        continue  # keep the most recent row per PID
-                    pid_to_process_id[row.pid] = str(row.id)
-                    pid_to_process_type[row.pid] = row.process_type
-
-            except (ImportError, RuntimeError, TypeError, ValueError):
-                pass
-
-        def _pid_cell(pid_value: int | None, uptime_str: str = ""):
+        def _pid_cell(pid_value: int | None, process_id: str | None, uptime_str: str):
             if pid_value is None:
                 return ""
             pid_text = str(pid_value)
-            process_id = pid_to_process_id.get(pid_value)
             if process_id:
                 link = format_html('<a href="{}">{}</a>', self.process_url(process_id), pid_text)
             else:
@@ -196,90 +151,15 @@ class WorkerViews:
                 return format_html("{}, uptime {}", link, uptime_str)
             return link
 
-        # Add top row for supervisord process manager. supervisord exposes its
-        # state + pid over XML-RPC but not its own start time / exit status / uptime,
-        # so we read those from the OS process (or fall back to the Process row
-        # recorded in _record_supervisord_process). Exit status stays blank while
-        # it's RUNNING — supervisord wouldn't be answering RPC if it had exited.
-        rows["Name"].append(ItemLink(self.manager, key=self.manager))
-        rows["Type"].append(self.manager)
-        supervisor_state = supervisor.getState()
-        state_name = str(supervisor_state.get("statename") if isinstance(supervisor_state, dict) else "")
-        rows["State"].append(state_name)
-
-        supervisor_started = ""
-        supervisor_uptime = ""
-        try:
-            import time as _time
-
-            import psutil
-
-            ps_proc = psutil.Process(supervisor_pid)
-            create_time = ps_proc.create_time()
-            supervisor_started = self.format_parsed_datetime(create_time)
-            seconds = max(int(_time.time() - create_time), 0)
-            hours, remainder = divmod(seconds, 3600)
-            minutes, secs = divmod(remainder, 60)
-            supervisor_uptime = f"{hours}:{minutes:02d}:{secs:02d}"
-        except (ImportError, RuntimeError, TypeError, ValueError):
-            try:
-                row = (
-                    self.processes()
-                    .filter(
-                        process_type=self.manager,
-                        pid=supervisor_pid,
-                    )
-                    .order_by("-started_at")
-                    .first()
-                )
-                if row and row.started_at:
-                    supervisor_started = row.started_at.strftime("%Y-%m-%d %H:%M:%S")
-                    seconds = max(int((timezone.now() - row.started_at).total_seconds()), 0)
-                    hours, remainder = divmod(seconds, 3600)
-                    minutes, secs = divmod(remainder, 60)
-                    supervisor_uptime = f"{hours}:{minutes:02d}:{secs:02d}"
-            except (RuntimeError, TypeError, ValueError):
-                pass
-
-        rows["PID"].append(_pid_cell(supervisor_pid if isinstance(supervisor_pid, int) else None, supervisor_uptime))
-        rows["Started"].append(supervisor_started or "-")
-
-        rows["Command"].append(self.command)
-        rows["Logfile"].append(
-            format_html(
-                '<a href="{}">{}</a>',
-                self.log_url(self.manager),
-                self.manager_log,
-            ),
-        )
-        rows["Exit Status"].append("" if state_name == "RUNNING" else "-")
-
-        # Add a row for each worker process managed by supervisord
-        for proc_data in process_items:
-            if not isinstance(proc_data, dict):
-                continue
-            proc_name = str(proc_data.get("name") or "")
-            proc_description = str(proc_data.get("description") or "")
-            proc_start = proc_data.get("start")
-            proc_logfile = str(proc_data.get("stdout_logfile") or "")
-            proc_config = all_config.get(proc_name, {})
-            pid_int, uptime_str = _parse_worker_pid_and_uptime(proc_description)
-
-            rows["Name"].append(ItemLink(proc_name, key=proc_name))
-            # Only the recorded process can distinguish more specific worker types.
-            rows["Type"].append(pid_to_process_type.get(pid_int, "worker") if pid_int else "worker")
-            rows["State"].append(str(proc_data.get("statename") or ""))
-            rows["PID"].append(_pid_cell(pid_int, uptime_str))
-            rows["Started"].append(self.format_parsed_datetime(proc_start))
-            rows["Command"].append(str(proc_config.get("command") or ""))
-            rows["Logfile"].append(
-                format_html(
-                    '<a href="{}">{}</a>',
-                    self.log_url(proc_logfile.split("/")[-1].split(".")[0]),
-                    proc_logfile,
-                ),
-            )
-            rows["Exit Status"].append(str(proc_data.get("exitstatus") or ""))
+        for worker in workers:
+            rows["Name"].append(ItemLink(worker.name, key=worker.name))
+            rows["Type"].append(worker.process_type)
+            rows["State"].append(worker.state)
+            rows["PID"].append(_pid_cell(worker.pid, worker.process_id, worker.uptime))
+            rows["Started"].append(worker.started)
+            rows["Command"].append(worker.command)
+            rows["Logfile"].append(format_html('<a href="{}">{}</a>', self.log_url(worker.log_key), worker.logfile))
+            rows["Exit Status"].append(worker.exit_status)
 
         return TableContext(
             title="Running worker processes",
@@ -288,54 +168,13 @@ class WorkerViews:
 
     def _worker_detail(self, request: HttpRequest, key: str, **kwargs) -> ItemContext:
 
-        supervisor = self.supervisor()
-        if supervisor is None:
+        worker = self.source.worker(key, max_bytes=LOG_DETAIL_TAIL_BYTES)
+        if worker is None:
             return ItemContext(
                 slug="none",
-                title=f"error: No running {self.manager} process.",
+                title=f"error: No running {self.source.manager} process.",
                 data=[],
             )
-
-        all_config: list[dict[str, object]] = []
-        config_items = supervisor.getAllConfigInfo()
-        if not isinstance(config_items, list):
-            config_items = []
-        for config_data in config_items:
-            if isinstance(config_data, dict):
-                all_config.append(config_data)
-
-        if key == self.manager:
-            relevant_config = self.config_file().read_text()
-            supervisor_log = self.logs / Path(self.manager_log).name
-            # Rotation can remove the startup entry while supervisord is still running.
-            try:
-                with supervisor_log.open("rb") as log_file:
-                    startup_logs = log_file.read(LOG_DETAIL_TAIL_BYTES).decode("utf-8", errors="replace")
-                relevant_logs = _read_text_tail(supervisor_log)
-            except (FileNotFoundError, NotADirectoryError):
-                startup_logs = relevant_logs = ""
-            startup_lines = [line for line in startup_logs.split("\n") if self.startup_marker in line]
-            start_ts = startup_lines[-1].split(",", 1)[0] if startup_lines else None
-            start_dt = self.parse_date(start_ts)
-            uptime = str(timezone.now() - start_dt).split(".")[0] if start_dt else ""
-            supervisor_state = supervisor.getState()
-
-            proc: dict[str, object] = {
-                "name": self.manager,
-                "pid": supervisor.getPID(),
-                "statename": str(supervisor_state.get("statename") if isinstance(supervisor_state, dict) else ""),
-                "start": start_ts,
-                "stop": None,
-                "exitstatus": "",
-                "stdout_logfile": self.manager_log,
-                "description": f"pid 000, uptime {uptime}",
-            }
-        else:
-            worker_data = self.worker(supervisor, key)
-            proc = worker_data if isinstance(worker_data, dict) else {}
-            relevant_config = next((config for config in all_config if config.get("name") == key), {})
-            log_result = supervisor.tailProcessStdoutLog(key, -LOG_DETAIL_TAIL_BYTES, LOG_DETAIL_TAIL_BYTES)
-            relevant_logs = str(log_result[0] if isinstance(log_result, tuple) else log_result)
 
         section = cast(
             SectionData,
@@ -343,16 +182,16 @@ class WorkerViews:
                 "name": key,
                 "description": key,
                 "fields": {
-                    "Command": str(proc.get("name") or ""),
-                    "PID": str(proc.get("pid") or ""),
-                    "State": str(proc.get("statename") or ""),
-                    "Started": self.format_parsed_datetime(proc.get("start")),
-                    "Stopped": self.format_parsed_datetime(proc.get("stop")),
-                    "Exit Status": str(proc.get("exitstatus") or ""),
-                    "Logfile": str(proc.get("stdout_logfile") or ""),
-                    "Uptime": str(str(proc.get("description") or "").split("uptime ", 1)[-1]),
-                    "Config": obj_to_yaml(relevant_config) if isinstance(relevant_config, dict) else str(relevant_config),
-                    "Recent Logs (last 100 KB)": relevant_logs,
+                    "Command": worker.name,
+                    "PID": str(worker.pid or ""),
+                    "State": worker.state,
+                    "Started": worker.started,
+                    "Stopped": worker.stopped,
+                    "Exit Status": worker.exit_status,
+                    "Logfile": worker.logfile,
+                    "Uptime": worker.uptime,
+                    "Config": obj_to_yaml(worker.config) if isinstance(worker.config, dict) else worker.config,
+                    "Recent Logs (last 100 KB)": worker.recent_logs,
                 },
                 "help_texts": {"Uptime": "How long the process has been running ([days:]hours:minutes:seconds)"},
             },
@@ -377,7 +216,6 @@ class WorkerViews:
             "Most Recent Lines": [],
         }
 
-        # Add a row for each worker process managed by supervisord
         for logfile in log_files:
             st = logfile.stat()
             rows["Name"].append(ItemLink(str(Path(self.logs.name) / logfile.name), key=logfile.name))

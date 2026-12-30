@@ -40,3 +40,8 @@ def run_next():
         version=package.version,
         files=len(package.files),
     )
+
+
+class PackageFile(ModelWithQueue):
+    package = models.ForeignKey(Package, related_name="entries", on_delete=models.CASCADE)
+    path = models.TextField()

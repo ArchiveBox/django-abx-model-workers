@@ -3,11 +3,12 @@
 import logging
 import threading
 import time
-from collections.abc import Callable, Sequence
-from contextlib import closing, nullcontext
-from dataclasses import dataclass
+from collections.abc import Callable, Hashable, Iterable, Sequence
+from contextlib import AbstractContextManager, closing, nullcontext
+from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
+from typing import Protocol
 
 from django.db.models import Model, QuerySet
 from django.utils import timezone
@@ -64,13 +65,24 @@ def wait_for_db_change(channel: str, active: Callable[[], bool], *, recent: bool
             previous = current
 
 
-def first_due_id(queryset, *, due=None, ordering=("retry_at", "pk"), affinity=None, matches=None):
+def first_due_id(
+    queryset: QuerySet,
+    *,
+    due: QuerySet | None = None,
+    ordering: tuple[str, ...] = ("retry_at", "pk"),
+    affinity=None,
+    matches: Callable[[str | None], bool] | None = None,
+    newest_first: bool = False,
+) -> Hashable | None:
     # Filter on the indexed deadline before applying wider predicates.
     if due is None:
         due = queryset.model._default_manager.filter(retry_at__lte=timezone.now())
+    assert due is not None
     # Apply status and parent predicates to bounded sets of due IDs. Combining
     # the predicates lets SQLite choose a broad status index, sorting the
     # entire history when only a handful of rows are currently due.
+    if newest_first:
+        ordering = tuple(field.removeprefix("-") if field.startswith("-") else "-" + field for field in ordering)
     ids = due.order_by(*ordering).values_list("pk", flat=True)
     # Use bounded pages when available to release SQLite read cursors
     # before a claim. Ordinary QuerySets expose streaming iteration.
@@ -99,15 +111,15 @@ def run_pending(
     *,
     daemon: bool = False,
     idle_seconds: float = 2.0,
-    check_shutdown: Callable | None = None,
-    read_only: Callable | None = None,
-    recover: Callable | None = None,
+    check_shutdown: Callable[[], None] | None = None,
+    read_only: Callable[[], bool] | None = None,
+    recover: Callable[[], object] | None = None,
     scanner: Scanner | None = None,
     config=None,
-    optimize: Callable | None = None,
+    optimize: Callable[[], object] | None = None,
     next_delay: Callable[[], float] | None = None,
     wait: Callable[[datetime, float], None] | None = None,
-    operation: Callable = nullcontext,
+    operation: Callable[[], AbstractContextManager] = nullcontext,
     logger: logging.Logger = logging.getLogger(__name__),
 ) -> int:
     """Call this to start a worker. Each pass calls `run_next` to claim and process one job. By default the worker
@@ -169,6 +181,10 @@ def run_pending(
             time.sleep(idle_seconds)
 
 
+class Selector(Protocol):
+    def __call__(self, queryset: QuerySet, *, newest_first: bool = False) -> Hashable | None: ...
+
+
 @dataclass
 class ModelQueue[Row: Model]:
     """Create one queue per model and handler. On each `run_due()` call, the queue selects a due row and reloads it.
@@ -177,7 +193,7 @@ class ModelQueue[Row: Model]:
 
     model: type[Row]
     process: Callable[[Row], bool]
-    select: Callable = first_due_id
+    select: Selector = first_due_id
     owned: Callable[[Row], bool] | None = None
 
     def run_id(self, pk, *, allowed: Callable[[], bool] | None = None) -> bool:
@@ -192,9 +208,9 @@ class ModelQueue[Row: Model]:
             return False
         return self.process(row) or bool(self.owned and self.owned(row))
 
-    def run_due(self, queryset: QuerySet[Row], *, allowed: Callable[[], bool] | None = None, **selection) -> bool:
+    def run_due(self, queryset: QuerySet[Row], *, allowed: Callable[[], bool] | None = None, newest_first: bool = False) -> bool:
         """Select one due job, reload it from the database and pass it to the handler if allowed."""
-        return self.run_id(self.select(queryset, **selection), allowed=allowed)
+        return self.run_id(self.select(queryset, newest_first=newest_first), allowed=allowed)
 
     def due(self, **scope) -> QuerySet[Row]:
         # Return rows whose retry time has arrived. Additional keyword arguments filter the queryset.
@@ -209,7 +225,7 @@ class Scheduler:
 
     queues: Sequence[Callable[[], bool]]
     before: Sequence[Callable[[], None]] = ()
-    idle: Sequence[Callable[[], None]] = ()
+    idle: Sequence[Callable[[], object]] = ()
 
     def __call__(self) -> bool:
         for service in self.before:
@@ -234,7 +250,9 @@ class BackgroundJob:
         self.active = threading.Event()
         self.started: datetime | None = None
 
-    def start(self, pending: Callable, run: Callable, after: Callable, *, full: bool):
+    def start(
+        self, pending: Callable[[datetime | None], bool], run: Callable[[datetime | None], None], after: Callable[[], None], *, full: bool
+    ):
         # Start a thread if work is pending and the previous batch has finished. A full check passes `None` instead of the
         # last start time.
         if self.thread and self.thread.is_alive():
@@ -259,3 +277,97 @@ class BackgroundJob:
         self.thread = threading.Thread(target=execute, name=self.name, daemon=True)
         self.active.set()
         self.thread.start()
+
+
+class Schedule(Protocol):
+    def is_due(self, now: datetime, /) -> bool: ...
+    def dispatch_if_due(self, now: datetime, /) -> None: ...
+
+
+def dispatch_schedules(schedules: Callable[[], Iterable[Schedule]]) -> bool:
+    now = timezone.now()
+    for schedule in schedules():
+        if schedule.is_due(now):
+            schedule.dispatch_if_due(now)
+    return False
+
+
+@dataclass
+class Periodic:
+    interval: float
+    services: Sequence[Callable[[], object]]
+    last: float = float("-inf")
+
+    def __call__(self) -> bool:
+        now = time.monotonic()
+        if now - self.last >= self.interval:
+            for service in self.services:
+                service()
+            self.last = now
+        return False
+
+
+class Retained(Protocol):
+    @classmethod
+    def delete_expired(cls, *, batch_size: int, backfill_missing: bool, backfill_cursors: dict = ...) -> object: ...
+
+
+@dataclass
+class Retention:
+    models: Sequence[type[Retained]]
+    batch_size: int = 100
+    cursors: dict = field(default_factory=dict)
+
+    def expire(self) -> None:
+        # Only indexed deadlines belong in a busy worker's dispatch loop.
+        for model in self.models:
+            model.delete_expired(batch_size=self.batch_size, backfill_missing=False)
+
+    def repair(self) -> None:
+        # Resolving missing deadlines may require each row's full config.
+        # Carry cursors across idle passes to bound that work.
+        for model in self.models:
+            model.delete_expired(batch_size=self.batch_size, backfill_missing=True, backfill_cursors=self.cursors)
+
+
+@dataclass
+class BackgroundService:
+    job: BackgroundJob
+    interval: float
+    pending: Callable[[datetime | None], bool]
+    run: Callable[[datetime | None], None]
+    after: Callable[[], None]
+    before: Callable[[], None]
+    sweep: Callable[[], bool]
+    next_check: float = 0.0
+
+    def __call__(self, full: bool = False) -> bool:
+        now = time.monotonic()
+        if full or now >= self.next_check:
+            self.next_check = now + self.interval
+            self.before()
+            self.job.start(lambda since: self.pending(since) or (full and self.sweep()), self.run, self.after, full=full)
+        return False
+
+
+def dispatch[Row: Model](
+    row: Row,
+    *,
+    lock: AbstractContextManager[bool | None],
+    process: Callable[[Row], bool],
+    fields: Sequence[str] | None = None,
+    reload: bool = False,
+) -> bool:
+    # Selection is advisory. Refresh inside the lock before applying any
+    # transition. A blocking lock may yield None on success.
+    with lock as claimed:
+        if claimed is False:
+            return False
+        try:
+            if reload:
+                row = type(row)._default_manager.get(pk=row.pk)
+            else:
+                row.refresh_from_db(fields=fields)
+        except type(row).DoesNotExist:
+            return False
+        return process(row)

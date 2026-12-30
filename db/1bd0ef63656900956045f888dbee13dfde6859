@@ -1,0 +1,105 @@
+LICENSE
+  s_4d5480e7cb9b7a::t_db06840518639c 1-21
+django_model_workers/resource_admission.py
+  s_99b6746b6c0d5b::t_64b3925551a01b 19,195,227,376,395,441,614,646
+  s_4d5480e7cb9b7a::t_91fe3c1cc87c4a 151,211,425,501,708
+  s_4d5480e7cb9b7a::t_6cf32cf9329a7f 1-18,20-150,152-194,196-210,212-226,228-375,377-394,396-424,426-440,442-500,502-613,615-634,637-645,647-707,709-809
+  s_4d5480e7cb9b7a::t_3061dd12deb3da 635-636
+django_model_workers/models.py
+  s_4d5480e7cb9b7a::t_6cf32cf9329a7f 1-8,10-181
+  s_4d5480e7cb9b7a::t_e371fad91e1aac 9
+django_model_workers/__init__.py
+  s_4d5480e7cb9b7a::t_6cf32cf9329a7f 1-5
+django_model_workers/runner.py
+  s_2cf435ee058639::t_ec2cdb03e4f9bb 1-6,8-295
+  s_4d5480e7cb9b7a::t_e5f836b61b78c1 7
+pyproject.toml
+  s_4d5480e7cb9b7a::t_6cf32cf9329a7f 1-18,20-33
+  s_2cf435ee058639::t_c8336347380aef 19
+  s_2cf435ee058639::t_5ff8c5a0c8cdff 34-39
+django_model_workers/claims.py
+  s_94b60963166e6e::t_b1e513f285911d 2,171
+  s_4d5480e7cb9b7a::t_e8cae6ca74e66f 4-170,172-201
+  s_4d5480e7cb9b7a::t_4b90c9852b17fa 1,3
+tests/test_resource_admission.py
+  s_4d5480e7cb9b7a::t_91fe3c1cc87c4a 88-328
+  s_4d5480e7cb9b7a::t_467bddff29a781 1-87,329-468
+django_model_workers/jobs.py
+  s_4d5480e7cb9b7a::t_e8cae6ca74e66f 1,3-41,43,45-60
+  s_94b60963166e6e::t_b1e513f285911d 2,42,44
+django_model_workers/scanner.py
+  s_94b60963166e6e::t_b1e513f285911d 2,95-102
+  s_2cf435ee058639::t_f8211120535a97 39-90
+  s_4d5480e7cb9b7a::t_d855c92ca01521 1,3-38,91-94,103-178
+django_model_workers/scheduler.py
+  s_94b60963166e6e::t_b1e513f285911d 2-155
+  s_4d5480e7cb9b7a::t_099a9a442491cb 1,156-163
+README.md
+  s_99b6746b6c0d5b::t_64b3925551a01b 2-20,22-26,28-45,47-53,55-83
+  s_06443f41d0b963::t_711cb6ec7b52d6 27,46,54
+  s_4d5480e7cb9b7a::t_f2c4b6aec7497a 1
+  s_4d5480e7cb9b7a::t_d50086c68b568b 21
+tests/inventory/models.py
+  s_94b60963166e6e::t_b1e513f285911d 1-42
+.gitignore
+  s_4d5480e7cb9b7a::t_db06840518639c 1-7
+tests/test_workers.py
+  s_94b60963166e6e::t_b1e513f285911d 1-153,156,168
+  s_4d5480e7cb9b7a::t_3b121b3e5e3c16 154-155,157-167,169
+.github/workflows/tests.yml
+  s_4d5480e7cb9b7a::t_608e92ffdeaeac 1-61
+bin/screenshots.sh
+  s_4d5480e7cb9b7a::t_cca5d85a5298cc 1-85
+tests/settings.py
+  s_4d5480e7cb9b7a::t_2977f20d81c492 1-8
+uv.lock
+  s_2cf435ee058639::t_b62c8470fed0cf 1-338
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "db1bd0ef63656900956045f888dbee13dfde6859",
+  "prompts": {},
+  "sessions": {
+    "s_06443f41d0b963": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c63b-b898-7de0-bf45-189a5b3b13fc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_2cf435ee058639": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c6a5-5896-7562-9855-cdcf73958cae",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_4d5480e7cb9b7a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5b7-d087-7771-acaf-9a46e7b66d73",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_94b60963166e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bdd6-d92a-7a51-bd9c-c9e0f486305b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_99b6746b6c0d5b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a733-6650-7ac0-8504-4d09f6b9a2c9",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}

@@ -1,0 +1,75 @@
+django_model_workers/request_activity.py
+  s_4d5480e7cb9b7a::t_6d3f53ada21730 12-13,31-38,40-41,46,60,100,103-105,107,138,157,179
+  s_4d5480e7cb9b7a::t_81894fedbce3ef 1-11,14-30,39,42-45,48-59,62-77,79-99,101-102,106,109-134,136-137,139-156,158-171,177-178,180-211
+  s_d71044dcd6ecd6::t_79869a1739d781 47,61,78,108,135,172-176
+  s_d71044dcd6ecd6::t_fa98a4241cbe91 212
+django_model_workers/runner.py
+  s_4d5480e7cb9b7a::t_ab8bd7f043bd98 5,10-16
+  s_d71044dcd6ecd6::t_246f7eeff6a8b4 25
+django_model_workers/views.py
+  s_d71044dcd6ecd6::t_79869a1739d781 72
+  s_4d5480e7cb9b7a::t_4901ab9c9afee4 4-10
+  s_4d5480e7cb9b7a::t_28baa61636b148 227-229
+  s_d71044dcd6ecd6::t_f035e0d72ba75b 1-3,11-71,73-226,230-424
+django_model_workers/groups.py
+  s_4d5480e7cb9b7a::t_6d3f53ada21730 10-11,20,60,109-122,126-179
+  s_4d5480e7cb9b7a::t_ab8bd7f043bd98 21,46,51,54,349-350
+  s_d71044dcd6ecd6::t_79869a1739d781 58,72-74,77-79,83,86-88,91-93,123-125
+  s_d71044dcd6ecd6::t_fecc27c730164a 206-207,210-211
+  s_4d5480e7cb9b7a::t_7ac6bd56e3aa24 344
+  s_4d5480e7cb9b7a::t_4901ab9c9afee4 1-9,12-19,22-45,47-48,52,59,61-71,75-76,80-82,84-85,89-90,94-108,180-205,208-209,212-272,274-280,282-343,345-348,351-426
+  s_d71044dcd6ecd6::t_5f9ea1683bc026 49-50,53,55-57,273,281
+django_model_workers/asgi.py
+  s_d71044dcd6ecd6::t_79869a1739d781 17
+  s_d71044dcd6ecd6::t_a1d60d8e2896e7 1-16,18-84
+django_model_workers/scheduler.py
+  s_4d5480e7cb9b7a::t_6d3f53ada21730 172-178,181,190-191,194,202-207,224-227,230,233,236-237,240
+  s_4d5480e7cb9b7a::t_7ac6bd56e3aa24 4,6,8,12,167-168,179-180,182-189,192-193,195-198,208-218,223,228-229,231-232,234-235,238-239,241-247
+  s_d71044dcd6ecd6::t_79869a1739d781 171,199-201
+  s_d71044dcd6ecd6::t_019aa2498b8a09 169-170,219-222
+pyproject.toml
+  s_4d5480e7cb9b7a::t_c61e31befaae33 18-21
+django_model_workers/memory_observer.py
+  s_d71044dcd6ecd6::t_79869a1739d781 66-68
+  s_4d5480e7cb9b7a::t_81894fedbce3ef 1-12,16-39,41-65,69,73-75,77-153
+  s_4d5480e7cb9b7a::t_6d3f53ada21730 13-15,40,70-72,76
+django_model_workers/progress.py
+  s_4d5480e7cb9b7a::t_4901ab9c9afee4 4-5,9,13
+  s_4d5480e7cb9b7a::t_7ac6bd56e3aa24 90,103
+  s_4d5480e7cb9b7a::t_b433cbd389ffca 1-3,6-8,10-12,14-39,41-89,91-102,104-158
+  s_4d5480e7cb9b7a::t_61f24b79195cf6 40
+.github/workflows/tests.yml
+  s_4d5480e7cb9b7a::t_74e50cc6b8c2f3 35
+django_model_workers/resource_admission.py
+  s_d71044dcd6ecd6::t_cb5146af6bb15d 158-161,189-252
+tests/test_memory_observer.py
+  s_4d5480e7cb9b7a::t_a9dec7efce0736 1-32
+tests/test_workers.py
+  s_d71044dcd6ecd6::t_00dec28512254f 170-263
+uv.lock
+  s_4d5480e7cb9b7a::t_401200f23ab5f9 43-55,66-70,85,88,100-111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "95110732eede68205d18a9f6ea2720b2179420f7",
+  "prompts": {},
+  "sessions": {
+    "s_4d5480e7cb9b7a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5b7-d087-7771-acaf-9a46e7b66d73",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_d71044dcd6ecd6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c914-4860-70e0-94b0-24e00c70df5f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}

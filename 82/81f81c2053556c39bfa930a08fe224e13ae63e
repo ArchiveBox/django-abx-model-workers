@@ -1,0 +1,54 @@
+django_model_workers/queues.py
+  s_1af5f0128e4355::t_f89b33525c0a64 1-384
+django_model_workers/scanner.py
+  s_1af5f0128e4355::t_f89b33525c0a64 7,10,39-45,55,61-62,64,66
+django_model_workers/runner.py
+  s_1af5f0128e4355::t_f89b33525c0a64 28-29,31,40,55,58,91-96,99-105,111,155,158
+tests/test_live.py
+  s_1af5f0128e4355::t_f89b33525c0a64 1-100
+pyproject.toml
+  s_1af5f0128e4355::t_f89b33525c0a64 20,23,44-46
+tests/inventory/models.py
+  s_1af5f0128e4355::t_f89b33525c0a64 43-47
+tests/test_queues.py
+  s_1af5f0128e4355::t_f89b33525c0a64 1-191
+django_model_workers/scheduler.py
+  s_1af5f0128e4355::t_f89b33525c0a64 6-8,11,68-76,80,84-85,114-116,119,122,184-187,196,211,213,228,253-255,280-373
+django_model_workers/models.py
+  s_1af5f0128e4355::t_f89b33525c0a64 1,5,92-138,233,239-243
+django_model_workers/views.py
+  s_1af5f0128e4355::t_f89b33525c0a64 7-8,10,14,69-92,95,101,103-106,110,135-136,142,154-162,171-172,175,185-194
+django_model_workers/groups.py
+  s_1af5f0128e4355::t_f89b33525c0a64 7,11,14,47-55,61-63,81-86,109,119-147,163-167,170,175,215-218,223-324,328,334,336,341,346-348,352,371,375,379,382,393-395,397,399,468,477,495,497,528,536,565
+  s_1af5f0128e4355::t_89835ae2610f50 219-222
+django_model_workers/live.py
+  s_1af5f0128e4355::t_f89b33525c0a64 1-173
+tests/test_workers.py
+  s_4d5480e7cb9b7a::t_47f7291d2f5cbe 8-9,201,203-204,265-295
+uv.lock
+  s_1af5f0128e4355::t_fb46d83a9dcad7 4-8,25-97,107-172,200-217,232-234,238,252,255,259,429-437
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8281f81c2053556c39bfa930a08fe224e13ae63e",
+  "prompts": {},
+  "sessions": {
+    "s_1af5f0128e4355": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c902-df8c-7913-b6ff-8314a96632f4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_4d5480e7cb9b7a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5b7-d087-7771-acaf-9a46e7b66d73",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}

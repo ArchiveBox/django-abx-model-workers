@@ -18,7 +18,7 @@ class DefaultStatusChoices(models.TextChoices):
     QUEUED = "queued", "Queued"
     STARTED = "started", "Started"
     PAUSED = "paused", "Paused"
-    SEALED = "sealed", "Sealed"
+    COMPLETED = "completed", "Completed"
 
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 class ModelWithQueue(models.Model):
     """Inherit from this abstract Django model to turn each new row into a queued job.
 
-    - `status` · `CharField` with `queued`, `started`, `paused` and `sealed` by default.
+    - `status` · `CharField` with `queued`, `started`, `paused` and `completed` by default.
     - `retry_at` · `DateTimeField` set to now on creation. A worker moves it forward to reserve the job.
     - `modified_at` · `DateTimeField` updated on save and when a worker claims the job.
 
@@ -38,7 +38,7 @@ class ModelWithQueue(models.Model):
     StatusChoices = DefaultStatusChoices
     INITIAL_STATE: ClassVar[str] = DefaultStatusChoices.QUEUED
     ACTIVE_STATE: ClassVar[str] = DefaultStatusChoices.STARTED
-    FINAL_STATES: ClassVar[tuple[str, ...]] = (DefaultStatusChoices.SEALED,)
+    FINAL_STATES: ClassVar[tuple[str, ...]] = (DefaultStatusChoices.COMPLETED,)
 
     # Construct each field directly so its nullability survives on subclasses.
     @staticmethod

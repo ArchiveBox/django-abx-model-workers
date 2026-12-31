@@ -315,7 +315,7 @@ class ResourceAdmission:
         # A Django request thread can render on only one CPU per process.
         # Size independent interpreters to the actual quota, while reserving
         # RAM for their application state before any request is admitted.
-        # Keep the existing one-worker floor on small collections and honor
+        # Keep the existing one-worker floor for small queues and honor
         # WEB_CONCURRENCY separately when an operator explicitly sizes workers.
         headroom = self.memory_headroom(minimum_free=self.minimum_free(), include_swap=False, respect_high=True)
         return max(1, min(math.ceil(self.cpu_capacity()), headroom // (512 * 1024 * 1024)))

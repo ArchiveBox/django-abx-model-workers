@@ -37,7 +37,7 @@ send() {
 }
 
 export PYTHON_BASIC_REPL=1 DJANGO_SETTINGS_MODULE=packages.settings
-xterm -u8 +lc -fa 'DejaVu Sans Mono' -fs 13 -geometry 90x14 -b 20 \
+xterm -u8 +lc -fa 'DejaVu Sans Mono' -fs 13 -geometry 98x14 -b 20 \
     -fg '#e2e8f0' -bg '#101923' -xrm 'XTerm*color10: #75d8a6' \
     -xrm 'XTerm*color14: #63d7ed' -xrm 'XTerm*color3: #f5cc72' \
     -e script -qefc 'exec uv run python -q' "$work/terminal.log" &
@@ -57,7 +57,7 @@ send 'django_pkg = Package.objects.get(name="Django")'
 send 'django_pkg.pause()'
 sleep 0.1
 import -window "$window" "$out/scanner.png"
-xdotool windowsize --sync --usehints "$window" 90 14
+xdotool windowsize --sync --usehints "$window" 98 14
 xdotool key ctrl+l
 sleep 0.1
 send 'Package.status_counts()'

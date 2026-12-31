@@ -57,7 +57,7 @@
            row.update_and_requeue(
                version=package.version,
                files=len(package.files or ()),
-               status="sealed",
+               status="completed",
                retry_at=None,
            )
        return True
@@ -75,11 +75,11 @@ flowchart LR
     C -->|resume| B
     B -->|claim| D[Worker]
     D -->|retry due| B
-    D -->|finish| E[Sealed]
+    D -->|finish| E[Completed]
 ```
 
 - **Claims** · `claim_processing_lock()` reserves the row for 60 seconds by moving `retry_at` into the future. If the worker stops, another can try after the deadline. Make repeated attempts safe for any side effects.
-- **Completion** · `update_and_requeue()` checks that the worker still owns the same deadline. Set `retry_at=None` to leave the queue. The default final status is `sealed`.
+- **Completion** · `update_and_requeue()` checks that the worker still owns the same deadline. Set `retry_at=None` to leave the queue. The default final status is `completed`.
 - **Scheduling** · `run_pending(run_next)` stops when `run_next()` returns false. Pass `daemon=True` to keep checking for work.
 
 ![The worker finishes three packages while Django is paused, then resumes Django](https://raw.githubusercontent.com/ArchiveBox/django-model-workers/main/docs/images/pause.png)

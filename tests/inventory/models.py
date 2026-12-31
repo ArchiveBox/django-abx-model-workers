@@ -35,7 +35,7 @@ def run_next():
         return False
     package = distribution(row.name)
     return row.update_and_requeue(
-        status=Package.StatusChoices.SEALED,
+        status=Package.StatusChoices.COMPLETED,
         retry_at=None,
         version=package.version,
         files=len(package.files),

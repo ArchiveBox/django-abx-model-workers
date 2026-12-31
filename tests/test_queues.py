@@ -187,5 +187,5 @@ def test_periodic_work_does_not_keep_the_scheduler_busy(interval, completed):
     scheduler = Scheduler(queues=[Periodic(interval, [run_next])])
     assert not scheduler()
     assert not scheduler()
-    assert Package.objects.filter(status="sealed", retry_at=None, files__gt=0).count() == completed
+    assert Package.objects.filter(status="completed", retry_at=None, files__gt=0).count() == completed
     assert Package.get_queue().count() == 2 - completed

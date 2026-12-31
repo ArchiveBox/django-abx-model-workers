@@ -54,7 +54,7 @@ def test_scanner_resumes_and_drains_queue(tmp_path):
     assert [config for config, _ in operations] == [{"batch": 1}, {"batch": 2}]
     assert all(any("INSERT" in query["sql"] for query in queries) for _, queries in operations)
     assert run_pending(run_next) == 0
-    assert Package.status_counts() == dict(queued=0, started=0, paused=0, sealed=4)
+    assert Package.status_counts() == dict(queued=0, started=0, paused=0, completed=4)
     for row in Package.objects.all():
         assert row.files == len(distribution(row.name).files)
         assert row.version == version(row.name)
@@ -73,10 +73,10 @@ def test_claim_fences_a_stale_worker_and_pause_blocks_dispatch():
     stale.refresh_from_db()
     assert row.claim_processing_lock()
     assert not stale.claim_processing_lock()
-    assert not stale.update_and_requeue(status="sealed", retry_at=None)
+    assert not stale.update_and_requeue(status="completed", retry_at=None)
     assert stale.status == "queued"
     assert stale.retry_at == row.retry_at
-    assert row.update_and_requeue(status="sealed", retry_at=None)
+    assert row.update_and_requeue(status="completed", retry_at=None)
     assert not row.pause()
     assert not row.resume()
 
@@ -102,7 +102,7 @@ def test_heartbeat_renews_only_its_owner():
             assert not lost.wait(0.02)
             row.refresh_from_db()
         assert row.retry_at > before
-        owner.update(status="sealed", retry_at=None)
+        owner.update(status="completed", retry_at=None)
         assert lost.wait(5)
     row.refresh_from_db()
     assert row.retry_at is None
@@ -176,7 +176,7 @@ def test_daemon_picks_up_a_scan_and_shuts_down(tmp_path):
 
     def check_shutdown():
         assert monotonic() < deadline
-        if Package.objects.filter(status="sealed").count() == 4:
+        if Package.objects.filter(status="completed").count() == 4:
             raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
@@ -192,7 +192,7 @@ def test_ordered_queues_process_installed_packages(tmp_path):
     def record(row):
         if not row.claim_processing_lock():
             return False
-        return row.update_and_requeue(version=version(row.name), status="sealed", retry_at=None)
+        return row.update_and_requeue(version=version(row.name), status="completed", retry_at=None)
 
     queue = ModelQueue(Package, record)
     Package.objects.create(name="asgiref")
@@ -294,7 +294,7 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
             # Lose the lease during an awaited release step. Only the new
             # owner may publish a report after the heartbeat observes this.
             try:
-                await owner.aupdate(status="sealed", retry_at=None)
+                await owner.aupdate(status="completed", retry_at=None)
             finally:
                 # The async ORM uses its own connection on the shared executor.
                 await sync_to_async(connections.close_all)()

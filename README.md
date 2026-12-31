@@ -55,8 +55,10 @@
        if row.claim_processing_lock():
            package = distribution(row.name)
            row.update_and_requeue(
-               version=package.version, files=len(package.files or ()),
-               status="sealed", retry_at=None,
+               version=package.version,
+               files=len(package.files or ()),
+               status="sealed",
+               retry_at=None,
            )
        return True
 

@@ -212,10 +212,8 @@ def test_ordered_queues_process_installed_packages(tmp_path):
     assert ledger.read_text().splitlines() == [version("Django"), version("asgiref")]
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("explicit", [False, True])
-@pytest.mark.parametrize("takeover", [False, True])
-def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeover):
+@pytest.fixture
+def package_group():
     from django_model_workers.groups import GroupRunner
     from django_model_workers.resource_admission import ResourceAdmission
 
@@ -261,6 +259,15 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
     runner = Packages(names, group_id="packages", admission=ResourceAdmission(), slots=slots)
     runner.algorithm = Limits()
     runner.max_concurrent_tasks = runner.configuration()
+    return runner, files, slots
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("takeover", [False, True])
+def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeover, package_group):
+    runner, files, slots = package_group
+    names = runner.group
     report = tmp_path / "packages.txt"
     output = report.open("w")
 
@@ -309,3 +316,73 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
         assert published.samefile(report)
     assert output.closed and not slots and not runner.tasks
     assert report.read_text().splitlines() == [f"{name} {len(distribution(name).files)}" for name in sorted(names)]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("failure", ["load", "execute", "close", "cancel", "abort"])
+def test_package_group_releases_claim_after_errors(tmp_path, package_group, failure):
+    import signal
+
+    runner, _, slots = package_group
+    row = Package.objects.create(name="Django")
+    assert row.claim_processing_lock(lock_seconds=30, refresh=True)
+    report = tmp_path / "packages.txt"
+    output = report.open("w")
+    published = report.with_suffix(".ready")
+    published.touch()
+
+    async def load():
+        if failure == "load":
+            return report.with_suffix(".in").read_text().splitlines()
+        return runner.group
+
+    async def execute(packages):
+        if failure == "execute":
+            packages = report.with_suffix(".in").read_text().splitlines()
+        if failure == "abort":
+            runner.request_abort(user=True, interrupted=True)
+        if failure == "cancel":
+            runner.shutdown(signal.SIGTERM, daemon=True)
+        await runner.run_batch(packages, runner.configuration(), explicit=True, first=[])
+
+    async def stop():
+        output.flush()
+
+    async def close():
+        output.close()
+        # A previous report already occupies the destination. Retrying
+        # shutdown would flush a closed stream and mask the original error.
+        published.hardlink_to(report)
+
+    async def cleanup():
+        report.unlink()
+
+    async def release_lock():
+        report.with_suffix(".lock").unlink()
+
+    async def release():
+        try:
+            await Package.objects.filter(pk=row.pk, retry_at=row.retry_at).aupdate(retry_at=None)
+        finally:
+            await sync_to_async(connections.close_all)()
+
+    expected = {
+        "load": FileNotFoundError,
+        "execute": FileNotFoundError,
+        "close": FileExistsError,
+        "cancel": asyncio.CancelledError,
+        "abort": KeyboardInterrupt,
+    }
+    with pytest.raises(expected[failure]) as exc:
+        runner.run_group(
+            lambda: runner.run_services(
+                load=load, execute=execute, stop=stop, close=close, cleanup=(cleanup,), release=(release_lock, release)
+            )
+        )
+    assert output.closed and not report.exists() and not slots and not runner.tasks
+    row.refresh_from_db()
+    assert row.retry_at is None
+    assert len(exc.value.__notes__) == (1 if failure == "close" else 2)
+    assert "FileNotFoundError" in exc.value.__notes__[-1]
+    if failure != "close":
+        assert "FileExistsError" in exc.value.__notes__[0]

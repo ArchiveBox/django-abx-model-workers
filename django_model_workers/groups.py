@@ -173,7 +173,37 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         to keep a display open until pending writes finish.
         """
         self._run_started = True
-        closed = started = False
+        started = False
+        failures: list[BaseException] = []
+
+        async def finish(service: Callable[[], Awaitable[object]]) -> None:
+            # A failed write or cancellation must not strand the remaining
+            # resources or the claim. Re-raise after the last release.
+            try:
+                await service()
+            except BaseException as error:
+                failures.append(error)
+
+        async def stop_producers() -> None:
+            try:
+                await stop()
+                if flush:
+                    await flush()
+            except TimeoutError:
+                pass
+
+        async def shutdown(producers: Callable[[], Awaitable[object]]) -> None:
+            # Stop producers before consumers so final writes still have a
+            # recipient. Clear the task before any await to prevent re-entry.
+            task, self._run_task = self._run_task, None
+            if task is not None and task.cancelling():
+                # A signal can stop admission before the next suspension.
+                # Deliver that cancellation here, not inside a release callback.
+                await finish(lambda: asyncio.sleep(0))
+            await finish(producers)
+            await finish(self.stop_tasks)
+            await finish(close)
+
         self._run_task = asyncio.current_task()
         try:
             if not await self.wait_for_resource_admission(claimed=claimed):
@@ -190,39 +220,34 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
             with ui if ui is not None else nullcontext():
                 try:
                     await execute(state)
+                except BaseException as error:
+                    # The progress context must see the original exception,
+                    # even if its own exit also fails.
+                    failures.append(error)
+                    raise
                 finally:
-                    # Stop producers before cancelling consumer tasks so their
-                    # final writes still have a live recipient.
-                    self._run_task = None
-                    try:
-                        await stop()
-                        if flush:
-                            await flush()
-                    except TimeoutError:
-                        pass
-                    finally:
-                        await self.stop_tasks()
-                        await close()
-                        closed = True
+                    await shutdown(stop_producers)
+        except BaseException as error:
+            if not failures or failures[0] is not error:
+                failures.append(error)
         finally:
-            if not closed:
-                self._run_task = None
-                try:
-                    await stop()
-                finally:
-                    await self.stop_tasks()
-                    await close()
-            # Always close local resources. A successor may already own the
-            # durable state by the time a background operation has finished.
+            if self._run_task is not None:
+                # Startup failed or admission was deferred, so no work ran.
+                await shutdown(stop)
             for service in cleanup:
-                await service()
+                await finish(service)
             for service in release:
                 # A heartbeat can report takeover during any awaited step.
                 if not started or claim_lost():
                     break
-                await service()
+                await finish(service)
             if self.user_aborted:
-                raise KeyboardInterrupt
+                failures.insert(0, KeyboardInterrupt())
+            if failures:
+                primary, *secondary = failures
+                for error in secondary:
+                    primary.add_note(f"Worker cleanup also failed: {type(error).__name__}: {error}")
+                raise primary
 
     async def measure_initial_cost(self) -> None:
         # Include the worker's footprint before admitting parallel jobs.

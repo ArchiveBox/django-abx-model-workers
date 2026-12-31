@@ -295,7 +295,7 @@ next pass can continue where it stopped.
 Scanner(
     checkpoint, scans, *, interval=1800, budget=20, settle_seconds=3600,
     admission=None, target=None, previous_jobs=None, exited='exited',
-    recent=None, recent_key='recent', close=None, name='rescan',
+    recent=None, recent_key='recent', close=None, operation=nullcontext, name='rescan',
 )
 ```
 

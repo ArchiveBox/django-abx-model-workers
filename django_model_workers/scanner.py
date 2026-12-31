@@ -5,7 +5,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import suppress
+from contextlib import AbstractContextManager, nullcontext, suppress
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -43,7 +43,7 @@ class RecentScan(Protocol):
     def __call__(self, config: object, scanner: dict, history: dict | None = None, /) -> int: ...
 
 
-class Scanner:
+class Scanner[Config = object]:
     """Create one scanner per checkpoint file. Each pass gives your scan functions the previous state and a shared work
     budget. They update the state and report how much work they did. The scanner saves the new state as JSON so the
     next pass can continue where it stopped.
@@ -64,6 +64,7 @@ class Scanner:
         recent: RecentScan | None = None,
         recent_key: str = "recent",
         close: Callable[[], None] | None = None,
+        operation: Callable[[Config | None], AbstractContextManager] = nullcontext,
         name: str = "rescan",
         logger: logging.Logger = logging.getLogger(__name__),
     ):
@@ -79,29 +80,31 @@ class Scanner:
         self.recent = recent
         self.recent_key = recent_key
         self.close = close
+        self.operation = operation
         self.name = name
         self.logger = logger
         self.thread: threading.Thread | None = None
         self.listings = {}
         self._lock = threading.Lock()
 
-    def start(self, config=None, state=None, *, history=True):
+    def start(self, config: Config | None = None, state=None, *, history=True):
         # A daemon can re-enter its loop after a database disconnect. Keep
         # ownership here so a stalled mount cannot accumulate scanner threads.
         """Start a background scan unless the previous one is still running."""
         with self._lock:
             if self.thread is not None and self.thread.is_alive():
                 return
-            self.thread = threading.Thread(
-                target=self,
-                args=(self.listings,),
-                kwargs={"config": config, "state": state, "history": history},
-                name=self.name,
-                daemon=True,
-            )
+
+            def scan():
+                # A scan can outlive the scheduler pass that starts it. Give
+                # its database connection and queries their own operation.
+                with self.operation(config):
+                    self(self.listings, config=config, state=state, history=history)
+
+            self.thread = threading.Thread(target=scan, name=self.name, daemon=True)
             self.thread.start()
 
-    def __call__(self, listings: dict | None = None, *, config=None, state=None, history=True) -> None:
+    def __call__(self, listings: dict | None = None, *, config: Config | None = None, state=None, history=True) -> None:
         # Run a single scan in the calling thread and save progress for the next pass.
         checkpoint = self.checkpoint() if callable(self.checkpoint) else self.checkpoint
         logger = self.logger

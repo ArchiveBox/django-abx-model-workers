@@ -106,7 +106,7 @@ def first_due_id(
     return None
 
 
-def run_pending(
+def run_pending[Config](
     run_next: Callable[[], bool],
     *,
     daemon: bool = False,
@@ -114,8 +114,8 @@ def run_pending(
     check_shutdown: Callable[[], None] | None = None,
     read_only: Callable[[], bool] | None = None,
     recover: Callable[[], object] | None = None,
-    scanner: Scanner | None = None,
-    config=None,
+    scanner: Scanner[Config] | None = None,
+    config: Config | None = None,
     optimize: Callable[[], object] | None = None,
     next_delay: Callable[[], float] | None = None,
     wait: Callable[[datetime, float], None] | None = None,

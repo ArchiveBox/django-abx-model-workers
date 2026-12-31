@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import contextmanager
 from datetime import timedelta
 from importlib.metadata import distribution, version
 from threading import Event
@@ -6,7 +7,8 @@ from time import monotonic
 
 import pytest
 from asgiref.sync import sync_to_async
-from django.db import connections
+from django.db import connection, connections
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from inventory.models import Package, find_packages, run_next
 
@@ -28,17 +30,29 @@ from django_model_workers.scheduler import first_due_id, run_pending, wait_for_d
 @pytest.mark.django_db(transaction=True)
 def test_scanner_resumes_and_drains_queue(tmp_path):
     checkpoint = tmp_path / "packages.json"
-    scanner = Scanner(checkpoint, lambda: [find_packages, find_packages], budget=2, interval=0)
-    scanner.start()
+    operations = []
+
+    @contextmanager
+    def record_queries(config):
+        # Django's connection is thread-local. Opening the context on the
+        # scheduler thread would miss the actual background inserts.
+        with CaptureQueriesContext(connection) as queries:
+            yield
+        operations.append((config, list(queries)))
+
+    scanner = Scanner(checkpoint, lambda: [find_packages, find_packages], budget=2, interval=0, operation=record_queries)
+    scanner.start(config={"batch": 1})
     scanner.thread.join(timeout=10)
     assert not scanner.thread.is_alive()
     assert read_checkpoint(checkpoint)["offset"] == 2
     assert Package.get_queue().count() == 2
-    scanner.start()
+    scanner.start(config={"batch": 2})
     scanner.thread.join(timeout=10)
     assert not scanner.thread.is_alive()
     assert read_checkpoint(checkpoint)["offset"] == 0
     assert Package.get_queue().count() == 4
+    assert [config for config, _ in operations] == [{"batch": 1}, {"batch": 2}]
+    assert all(any("INSERT" in query["sql"] for query in queries) for _, queries in operations)
     assert run_pending(run_next) == 0
     assert Package.status_counts() == dict(queued=0, started=0, paused=0, sealed=4)
     for row in Package.objects.all():

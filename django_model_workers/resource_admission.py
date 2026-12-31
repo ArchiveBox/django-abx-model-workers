@@ -130,6 +130,55 @@ def host_swap_free_bytes(meminfo_swap_free: int) -> int:
     return min(max(0, meminfo_swap_free), disk_free)
 
 
+def _cgroup_available_memory_bytes(
+    path: Path, *, host_swap_free: int, minimum_free: int = 0, reserve_fraction: float = 0, respect_high: bool = False
+) -> int | None:
+    # Startup and ongoing admission must agree about reclaimable memory. A
+    # missing optional counter must not discard a known hard memory limit.
+    try:
+        configured_max = (path / "memory.max").read_text().strip()
+        memory_max = None if configured_max == "max" else int(configured_max)
+        if respect_high:
+            try:
+                # HTTP should shed work before crossing the cgroup's
+                # reclaim threshold, even when its hard limit is higher.
+                memory_high = int((path / "memory.high").read_text())
+                memory_max = memory_high if memory_max is None else min(memory_max, memory_high)
+            except (OSError, ValueError):
+                pass
+        if memory_max is None:
+            return None
+        current = int((path / "memory.current").read_text())
+    except (OSError, ValueError):
+        return None
+    try:
+        # Match the memory reserve: only clean file cache is reclaimable.
+        # Dirty/writeback pages need I/O before they can make room for
+        # a new task, especially on a stalled remote filesystem.
+        stat = dict(line.split() for line in (path / "memory.stat").read_text().splitlines())
+        cache = max(
+            0,
+            int(stat.get("active_file", 0))
+            + int(stat.get("inactive_file", 0))
+            - int(stat.get("file_dirty", 0))
+            - int(stat.get("file_writeback", 0)),
+        )
+    except (OSError, ValueError):
+        cache = 0
+    current = max(0, current - cache)
+    swap_room = 0
+    if host_swap_free:
+        try:
+            swap_max = (path / "memory.swap.max").read_text().strip()
+            swap_current = int((path / "memory.swap.current").read_text())
+            swap_room = host_swap_free if swap_max == "max" else min(host_swap_free, max(0, int(swap_max) - swap_current))
+        except (OSError, ValueError):
+            # Some kernels expose memory limits without swap accounting.
+            pass
+    reserve = max(minimum_free, int(memory_max * reserve_fraction))
+    return memory_max - current + swap_room - reserve
+
+
 class ProcessTreeMemorySample(NamedTuple):
     finished_unix_ns: int
     pss_bytes: int
@@ -613,45 +662,19 @@ class ResourceAdmission:
                 # ZFS is optional and some versions omit the eviction counters.
                 pass
         for path in self.cgroup_paths():
-            try:
-                configured_max = (path / "memory.max").read_text().strip()
-                memory_max = None if configured_max == "max" else int(configured_max)
-                if respect_high:
-                    try:
-                        # HTTP should shed work before crossing the cgroup's
-                        # reclaim threshold, even when its hard limit is higher.
-                        memory_high = int((path / "memory.high").read_text())
-                        memory_max = memory_high if memory_max is None else min(memory_max, memory_high)
-                    except (OSError, ValueError):
-                        pass
-                if memory_max is None:
-                    continue
-                current = int((path / "memory.current").read_text())
-                # Match the memory reserve: only clean file cache is reclaimable.
-                # Dirty/writeback pages need I/O before they can make room for
-                # a new task, especially on a stalled remote filesystem.
-                stat = dict(line.split() for line in (path / "memory.stat").read_text().splitlines())
-                cache = max(
-                    0,
-                    int(stat.get("active_file", 0))
-                    + int(stat.get("inactive_file", 0))
-                    - int(stat.get("file_dirty", 0))
-                    - int(stat.get("file_writeback", 0)),
-                )
-                current = max(0, current - cache)
-                swap_room = 0
-                if include_swap:
-                    swap_max = (path / "memory.swap.max").read_text().strip()
-                    swap_current = int((path / "memory.swap.current").read_text())
-                    swap_room = host_swap_free if swap_max == "max" else min(host_swap_free, max(0, int(swap_max) - swap_current))
-                reserve = max(minimum_free, int(memory_max * reserve_fraction))
-                cgroup_gap = memory_max - current + swap_room - reserve
-                if gaps is not None:
-                    key = "cgroup_memory_headroom_bytes"
-                    gaps[key] = min(gaps.get(key, cgroup_gap), cgroup_gap)
-                available = min(available, max(0, cgroup_gap))
-            except (OSError, ValueError, KeyError):
+            cgroup_gap = _cgroup_available_memory_bytes(
+                path,
+                host_swap_free=host_swap_free,
+                minimum_free=minimum_free,
+                reserve_fraction=reserve_fraction,
+                respect_high=respect_high,
+            )
+            if cgroup_gap is None:
                 continue
+            if gaps is not None:
+                key = "cgroup_memory_headroom_bytes"
+                gaps[key] = min(gaps.get(key, cgroup_gap), cgroup_gap)
+            available = min(available, max(0, cgroup_gap))
         return max(0, available)
 
     def process_tree_memory(self) -> int | None:

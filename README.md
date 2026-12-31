@@ -10,7 +10,7 @@
 - **Generate reports** outside a web request. Pause or resume individual jobs from the Django shell.
 - **Refresh an inventory** with several workers. A database update decides which worker gets each row.
 
-![A scanner queues four installed Python packages for inspection](docs/images/scanner.png)
+![A scanner queues four installed Python packages for inspection](https://raw.githubusercontent.com/ArchiveBox/django-model-workers/main/docs/images/scanner.png)
 
 1. **Install**
 
@@ -72,13 +72,13 @@ flowchart LR
 - **Completion** · `update_and_requeue()` checks that the worker still owns the same deadline. Set `retry_at=None` to leave the queue. The default final status is `sealed`.
 - **Scheduling** · `run_pending(run_next)` stops when `run_next()` returns false. Pass `daemon=True` to keep checking for work.
 
-![The worker finishes three packages while Django is paused, then resumes Django](docs/images/pause.png)
+![The worker finishes three packages while Django is paused, then resumes Django](https://raw.githubusercontent.com/ArchiveBox/django-model-workers/main/docs/images/pause.png)
 
-🔎 **Discovery** · [Scanner](django_model_workers/scanner.py) shares a budget across scan functions and saves a JSON checkpoint between passes. [See the inventory model, scanner and worker together](tests/inventory/models.py).
+🔎 **Discovery** · [Scanner](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scanner.py) shares a budget across scan functions and saves a JSON checkpoint between passes. [See the inventory model, scanner and worker together](https://github.com/ArchiveBox/django-model-workers/blob/main/tests/inventory/models.py).
 
-⚡ **Concurrency** · [TaskRunner](django_model_workers/runner.py) tracks asynchronous tasks by ID, waits for completions and refills available slots. [ResourceAdmission](django_model_workers/resource_admission.py) estimates how many tasks fit using CPU capacity, available memory and measured child process usage.
+⚡ **Concurrency** · [TaskRunner](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/runner.py) tracks asynchronous tasks by ID, waits for completions and refills available slots. [ResourceAdmission](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/resource_admission.py) estimates how many tasks fit using CPU capacity, available memory and measured child process usage.
 
-![Installed versions and file counts after all four jobs finish](docs/images/finished.png)
+![Installed versions and file counts after all four jobs finish](https://raw.githubusercontent.com/ArchiveBox/django-model-workers/main/docs/images/finished.png)
 
 [Django queries](https://docs.djangoproject.com/en/5.2/topics/db/queries/) · [Database transactions](https://docs.djangoproject.com/en/5.2/topics/db/transactions/) · [psutil](https://pypi.org/project/psutil/) · Celery ([GitHub](https://github.com/celery/celery), [PyPI](https://pypi.org/project/celery/)) · [Worker loop](https://github.com/ArchiveBox/ArchiveBox/blob/dev/archivebox/workers/runner.py) · [Scan functions](https://github.com/ArchiveBox/ArchiveBox/blob/dev/archivebox/core/rescan.py) · [Queue models](https://github.com/ArchiveBox/ArchiveBox/blob/dev/archivebox/workers/models.py)
 
@@ -90,7 +90,7 @@ flowchart LR
 
 Create one `WorkerViews` instance and register its four views with `django-admin-data-views`.
 Choose the route prefixes in your admin settings. For example, with `workers/` and `logs/`
-the [views](django_model_workers/views.py) handle these requests.
+the [views](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/views.py) handle these requests.
 
 #### `GET workers/`
 
@@ -114,7 +114,7 @@ Workers write the logs. The view reads them after your `protect` decorator grant
 
 ### `WorkerApplication`
 
-[`from django_model_workers.asgi import WorkerApplication`](django_model_workers/asgi.py#L13)
+[`from django_model_workers.asgi import WorkerApplication`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/asgi.py#L13)
 
 Subclass this for each server worker. At startup the server calls `load()` to create the application. The worker
 samples available resources and adjusts the application’s request limit while it runs. At shutdown it stops
@@ -124,7 +124,7 @@ sampling and calls `shutdown()`.
 
 ### `renew_process_claim`
 
-[`from django_model_workers.claims import renew_process_claim`](django_model_workers/claims.py#L51)
+[`from django_model_workers.claims import renew_process_claim`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/claims.py#L51)
 
 Wrap a long job in this context manager to keep its reservation active. A background thread extends the deadline
 on the database row until the block ends. It sets the returned event if another process takes ownership.
@@ -138,7 +138,7 @@ renew_process_claim(
 
 ### `GroupRunner`
 
-[`from django_model_workers.groups import GroupRunner`](django_model_workers/groups.py#L54)
+[`from django_model_workers.groups import GroupRunner`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/groups.py#L54)
 
 Create one runner for a parent and its jobs. Your subclass supplies settings with `configuration()` and
 `limits()`, picks job IDs with `pending()`, and starts them with `enqueue()`. The runner tracks active IDs and
@@ -166,7 +166,7 @@ Start background coroutines for the duration of an `async with` block. Cancel an
 
 ### `run_next_job`
 
-[`from django_model_workers.jobs import run_next_job`](django_model_workers/jobs.py#L10)
+[`from django_model_workers.jobs import run_next_job`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/jobs.py#L10)
 
 Call during a scheduling pass to launch one queued command. The worker reserves the row, checks the command
 against your registry and starts a child process. The child records the result. Invalid commands and launch
@@ -181,7 +181,7 @@ run_next_job(
 
 ### `ModelWithQueue`
 
-[`from django_model_workers.models import ModelWithQueue`](django_model_workers/models.py#L25)
+[`from django_model_workers.models import ModelWithQueue`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/models.py#L25)
 
 Inherit from this abstract Django model to turn each new row into a queued job.
 
@@ -228,7 +228,7 @@ after the deadline if the first one stops.
 
 ### `JobQueue`
 
-[`from django_model_workers.progress import JobQueue`](django_model_workers/progress.py#L16)
+[`from django_model_workers.progress import JobQueue`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/progress.py#L16)
 
 Create one queue for the job types shown together. Workers call `report()` as counts change. Each report
 replaces the last sample in the cache or on the process record. The display calls `rows()` to group those
@@ -238,7 +238,7 @@ samples by operation.
 
 ### `RequestActivity`
 
-[`from django_model_workers.request_activity import RequestActivity`](django_model_workers/request_activity.py#L30)
+[`from django_model_workers.request_activity import RequestActivity`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/request_activity.py#L30)
 
 Wrap the server application with `observe()` at startup. As requests arrive, send responses and finish cleanup,
 the wrapper updates in-memory counts for each request group. Read `counts()` to see where requests are waiting.
@@ -247,7 +247,7 @@ the wrapper updates in-memory counts for each request group. Read `counts()` to 
 
 ### `ResourceAdmission`
 
-[`from django_model_workers.resource_admission import ResourceAdmission`](django_model_workers/resource_admission.py#L144)
+[`from django_model_workers.resource_admission import ResourceAdmission`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/resource_admission.py#L144)
 
 Share one instance across batches of work. [`TaskRunner`](#taskrunner) records the memory cost of completed jobs here. Before
 starting more jobs, the runner combines that estimate with current memory and CPU limits to decide how many can
@@ -257,7 +257,7 @@ run together.
 
 ### `TaskRunner`
 
-[`from django_model_workers.runner import TaskRunner`](django_model_workers/runner.py#L16)
+[`from django_model_workers.runner import TaskRunner`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/runner.py#L16)
 
 Create one runner for a batch of asynchronous jobs. [`start_task()`](#taskrunnerstart_task) records each running task by ID.
 [`wait_for_tasks()`](#taskrunnerwait_for_tasks) removes finished tasks and calls your `refill()` method when there is room for more work.
@@ -285,7 +285,7 @@ failures are raised after other active tasks finish.
 
 ### `Scanner`
 
-[`from django_model_workers.scanner import Scanner`](django_model_workers/scanner.py#L38)
+[`from django_model_workers.scanner import Scanner`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scanner.py#L38)
 
 Create one scanner per checkpoint file. Each pass gives your scan functions the previous state and a shared work
 budget. They update the state and report how much work they did. The scanner saves the new state as JSON so the
@@ -307,7 +307,7 @@ Start a background scan unless the previous one is still running.
 
 ### `run_pending`
 
-[`from django_model_workers.scheduler import run_pending`](django_model_workers/scheduler.py#L97)
+[`from django_model_workers.scheduler import run_pending`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scheduler.py#L97)
 
 Call this to start a worker. Each pass calls `run_next` to claim and process one job. By default the worker
 exits when no job is available. Set `daemon=True` to keep waiting for new jobs. Pass a [`Scheduler`](#scheduler) to check
@@ -323,7 +323,7 @@ run_pending(
 
 ### `ModelQueue`
 
-[`from django_model_workers.scheduler import ModelQueue`](django_model_workers/scheduler.py#L173)
+[`from django_model_workers.scheduler import ModelQueue`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scheduler.py#L173)
 
 Create one queue per model and handler. On each [`run_due()`](#modelqueuerun_due) call, the queue selects a due row and reloads it.
 Your handler must claim the row before doing work, save the outcome and return whether it handled the job.
@@ -338,7 +338,7 @@ Select one due job, reload it from the database and pass it to the handler if al
 
 ### `Scheduler`
 
-[`from django_model_workers.scheduler import Scheduler`](django_model_workers/scheduler.py#L205)
+[`from django_model_workers.scheduler import Scheduler`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scheduler.py#L205)
 
 Check queues in the supplied order. Run `before` callbacks each pass and `idle` callbacks when no queue does
 work. Pass the scheduler to [`run_pending()`](#run_pending).
@@ -347,7 +347,7 @@ work. Pass the scheduler to [`run_pending()`](#run_pending).
 
 ### `BackgroundJob`
 
-[`from django_model_workers.scheduler import BackgroundJob`](django_model_workers/scheduler.py#L225)
+[`from django_model_workers.scheduler import BackgroundJob`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scheduler.py#L225)
 
 Keep one instance per recurring job. Call `start()` on each pass. It checks for pending work since the previous
 start time, remembers the new start time and runs one batch in a thread. Calls during an active batch leave it
@@ -357,7 +357,7 @@ running.
 
 ### `WorkerViews`
 
-[`from django_model_workers.views import WorkerViews`](django_model_workers/views.py#L69)
+[`from django_model_workers.views import WorkerViews`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/views.py#L69)
 
 Create these views when registering the worker and log pages in Django admin. On each request the supplied
 access check runs before the view reads Supervisor status, process records or log files.

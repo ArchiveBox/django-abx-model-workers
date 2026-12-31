@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -200,19 +200,11 @@ wheels = [
 [[package]]
 name = "django-live-progress"
 version = "0.1.0"
-source = { url = "https://github.com/ArchiveBox/django-live-progress/archive/2520691ab70dada86807ca78cf37b7737038c743.tar.gz" }
+source = { git = "https://github.com/ArchiveBox/django-live-progress.git?rev=main#645458991a14114b13c6ef72af6b038ecfe9e894" }
 dependencies = [
     { name = "cryptography" },
     { name = "django" },
     { name = "psutil" },
-]
-sdist = { hash = "sha256:26baa7d3f5e08fe4d83c81dbef4738093f6037cd42e010e61fb4901e312a3792" }
-
-[package.metadata]
-requires-dist = [
-    { name = "cryptography", specifier = ">=44" },
-    { name = "django", specifier = ">=6.0" },
-    { name = "psutil", specifier = ">=6" },
 ]
 
 [[package]]
@@ -249,14 +241,14 @@ requires-dist = [
     { name = "atomicwrites", specifier = ">=1.4.1" },
     { name = "django", specifier = ">=5.2" },
     { name = "django-admin-data-views", marker = "extra == 'admin'", specifier = ">=0.4.1" },
-    { name = "django-live-progress", marker = "extra == 'live'", url = "https://github.com/ArchiveBox/django-live-progress/archive/2520691ab70dada86807ca78cf37b7737038c743.tar.gz" },
+    { name = "django-live-progress", marker = "extra == 'live'", git = "https://github.com/ArchiveBox/django-live-progress.git?rev=main" },
     { name = "psutil", specifier = ">=6" },
 ]
 provides-extras = ["admin", "live"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "django-live-progress", url = "https://github.com/ArchiveBox/django-live-progress/archive/2520691ab70dada86807ca78cf37b7737038c743.tar.gz" },
+    { name = "django-live-progress" },
     { name = "django-stubs" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pyright" },

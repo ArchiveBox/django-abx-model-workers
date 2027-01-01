@@ -24,7 +24,6 @@ from django_abx_model_workers.claims import (
     renew_process_claim,
 )
 from django_abx_model_workers.events import (
-    TaskSetAbortEvent,
     TaskSetCleanupEvent,
     TaskSetReleaseEvent,
     WorkerCleanupEvent,
@@ -38,6 +37,11 @@ from django_abx_model_workers.scheduler import first_due_id, run_pending, wait_f
 
 class InventoryEvent(BaseEvent):
     pass
+
+
+class InventoryAbortEvent(BaseEvent):
+    user_initiated: bool
+    error: str = ""
 
 
 class PackageEvent(BaseEvent):
@@ -244,7 +248,7 @@ def package_task_set():
         def task_set_event(self):
             return InventoryEvent()
 
-        def task_event(self, task_id, parent):
+        def task_event(self, task_id):
             return PackageEvent(name=task_id)
 
         def limits(self, config):
@@ -283,7 +287,7 @@ def package_task_set():
     files = {}
     slots = {}
     names = ("Django", "asgiref", "sqlparse")
-    runner = Packages(names, task_set_id="packages", admission=ResourceAdmission(), slots=slots)
+    runner = Packages(names, task_set_id="packages", abort_event=InventoryAbortEvent, admission=ResourceAdmission(), slots=slots)
     runner.bus.on(PackageEvent, runner.inspect)
     runner.algorithm = Limits()
     runner.max_concurrent_tasks = runner.configuration()
@@ -374,7 +378,7 @@ def test_package_task_set_releases_claim_after_errors(tmp_path, package_task_set
         if failure == "execute":
             report.with_suffix(".in").read_text().splitlines()
         if failure == "abort":
-            await event.emit(TaskSetAbortEvent(task_set_id=runner.task_set_id, user_initiated=True))
+            await event.emit(InventoryAbortEvent(user_initiated=True))
         if failure == "cancel":
             runner.shutdown(signal.SIGTERM, daemon=True)
         await runner.run_batch(event, runner.task_set, runner.configuration(), explicit=True, first=[])

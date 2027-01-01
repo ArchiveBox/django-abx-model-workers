@@ -20,7 +20,6 @@ from django.utils import timezone
 from . import ACTIVE_STATE_LEASE_SECONDS
 from .claims import claim_lost
 from .events import (
-    TaskSetAbortEvent,
     TaskSetAdmissionEvent,
     TaskSetCleanupEvent,
     TaskSetDeferredEvent,
@@ -32,7 +31,7 @@ from .events import (
     WorkerStopEvent,
 )
 from .resource_admission import RESOURCE_RECHECK_SECONDS, ResourceAdmission
-from .runner import ExecutionEvent, TaskPolicy, TaskRunner
+from .runner import AbortEvent, ExecutionEvent, TaskPolicy, TaskRunner
 
 
 def run_in_thread(run: Callable[[], None], *, name: str) -> None:
@@ -87,6 +86,7 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         task_set: TaskSet,
         *,
         task_set_id: str,
+        abort_event: type[AbortEvent],
         admission: ResourceAdmission,
         slots: dict[str, int] | None = None,
         bus: EventBus | None = None,
@@ -98,7 +98,11 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         self._next_task_set_check = 0.0
         self.claimed: tuple[str, str, datetime] | None = None
         self._worker: WorkerStartEvent | WorkerStopEvent | None = None
-        self.bus.on(TaskSetAbortEvent, self.on_TaskSetAbortEvent)
+        # One task set owns the bus. A signal and an external abort must
+        # reach the same consumers without translating the event twice.
+        self._abort_event = abort_event
+        assert issubclass(abort_event, BaseEvent)
+        self.bus.on(abort_event, self.on_abort)
         self._last_lease_heartbeat_at = 0.0
         self._run_task: asyncio.Task | None = None
         self._cancel_watcher: asyncio.Task | None = None
@@ -106,14 +110,14 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
 
     async def enqueue(self, key: Key, /) -> None:
         if await self.admit_task():
-            await self.start_task(str(key), self.task_event(str(key), self._batch_event))
+            await self.start_task(str(key), self.task_event(str(key)))
 
     @abstractmethod
     def task_set_event(self) -> ExecutionEvent:
         """Return the application event whose handler runs the batch."""
 
     @abstractmethod
-    def task_event(self, task_id: str, parent: BaseEvent | None) -> ExecutionEvent:
+    def task_event(self, task_id: str) -> ExecutionEvent:
         """Return the application event for one admitted task."""
 
     @abstractmethod
@@ -246,13 +250,12 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
     def request_abort(self, *, user: bool = False, error: str = "") -> None:
         # A second signal may arrive before the event loop gets another turn.
         # Record that exact event synchronously so a forced exit sees the choice.
-        event = TaskSetAbortEvent(task_set_id=self.task_set_id, user_initiated=user, error=error)
+        event = self._abort_event(user_initiated=user, error=error)
+        assert isinstance(event, BaseEvent)
         self._abort = event
         self.bus.emit(event)
 
-    async def on_TaskSetAbortEvent(self, event: TaskSetAbortEvent) -> None:
-        if event.task_set_id != self.task_set_id:
-            return
+    async def on_abort(self, event: AbortEvent) -> None:
         if self._abort is None or event.user_initiated or (event.error and not self.user_aborted):
             self._abort = event
         self.wake()

@@ -118,7 +118,7 @@ run_pending(worker, daemon=True)
 
 [TaskSetRunner](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/task_sets.py) coordinates related tasks, such as one import with a job per file. [Example subclass](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/tests/test_workers.py#L232-L342)
 
-1. Supply settings and limits in `configuration()` and `limits()`.
+1. Pass the application’s abort event class as `abort_event`. Supply settings and limits in `configuration()` and `limits()`.
 2. Choose task IDs in `pending()` and decide when busy workers should retry in `defer()`. Return the application’s abxbus event for each admitted task from `task_event()`.
 3. Register services for [worker and task set events](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py) before calling `run_task_set()`. Load state on `WorkerStartEvent` and call `run_batch()` from the handler for the event returned by `task_set_event()`. `TaskSetCleanupEvent` always runs. Check ownership before each write on `TaskSetReleaseEvent`.
 

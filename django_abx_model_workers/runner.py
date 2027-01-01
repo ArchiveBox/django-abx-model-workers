@@ -7,12 +7,19 @@ from typing import Protocol
 from abxbus import BaseEvent, EventBus
 from abxbus.event_handler import EventHandlerAbortedError, EventHandlerCancelledError
 
-from .events import TaskSetAbortEvent, TaskSetAdmissionEvent, TaskSetDeferredEvent, TaskStopEvent
+from .events import TaskSetAdmissionEvent, TaskSetDeferredEvent, TaskStopEvent
 from .resource_admission import RESOURCE_RECHECK_SECONDS, ProcessTreeMemorySample, ResourceAdmission
 
 # A task may need an open database or service scope during dispatch. Enter
 # that scope only once the scheduler owns the task and can cancel it.
 type ExecutionEvent = BaseEvent | AbstractAsyncContextManager[BaseEvent | None]
+
+
+class AbortEvent(Protocol):
+    user_initiated: bool
+    error: str
+
+    def __init__(self, *, user_initiated: bool, error: str): ...
 
 
 class TaskPolicy(Protocol):
@@ -38,7 +45,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         self.bus.on(TaskStopEvent, self.on_TaskStopEvent)
         self._batch_event: BaseEvent | None = None
         self._wake = asyncio.Event()
-        self._abort: TaskSetAbortEvent | None = None
+        self._abort: AbortEvent | None = None
         self._admission: TaskSetAdmissionEvent | TaskSetDeferredEvent | None = None
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self._stops: dict[str, TaskStopEvent] = {}

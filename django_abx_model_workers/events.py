@@ -20,13 +20,6 @@ class WorkerStartEvent(BaseEvent):
     task_set_id: str
 
 
-class TaskSetAbortEvent(BaseEvent):
-    task_set_id: str
-    user_initiated: bool = False
-    error: str = ""
-    event_concurrency: EventConcurrencyMode | None = EventConcurrencyMode.PARALLEL
-
-
 class TaskStopEvent(BaseEvent):
     task_id: str
     reason: Literal["pause", "cancel", "ownership"]

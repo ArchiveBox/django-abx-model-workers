@@ -158,7 +158,7 @@ The context yields a `threading.Event`. Stop work when it is set. A missing or e
 error stops renewal. While `read_only()` is true the thread checks expiry without writing. With
 `lost_message`, [`claim_lost()`](#claim_lost) reports the loss and normal exit raises `RuntimeError` if the claim was lost.
 
-```python
+```text
 renew_process_claim(
     owner, *, name, process=None, read_only=None, interval=10,
     lost_message=None,
@@ -316,7 +316,7 @@ Call during a scheduling pass to launch one queued command. The worker reserves 
 against your registry and starts a child process. The child records the result. Invalid commands and launch
 failures mark the row as failed.
 
-```python
+```text
 run_next_job(
     jobs, *, running, registry, prepare, cwd, scan_command=None,
     invalid_request='Invalid worker request.',
@@ -346,7 +346,7 @@ Count only jobs in the caller's authorized queryset.
 
 Accumulate task and worker status from a single pass over running processes.
 
-```python
+```text
 WorkerStatus(
     worker_ids=set(), task_set_hosts=dict(), task_ids=set(),
     started_at=dict(),
@@ -378,7 +378,7 @@ Return `paused` for a paused parent, otherwise `running` for a known host or `wa
 
 Publish local and remote samples independently of polling or open viewers.
 
-```python
+```text
 ResourceUsage(
     *, cpu_capacity, cache, prefix, samples, limits=(), ready=None,
     shared=None, logger=logging.getLogger(__name__),
@@ -481,7 +481,7 @@ Create one queue for the job types shown together. Workers call [`report()`](#jo
 replaces the last sample in the cache or on the process record. The display calls [`rows()`](#jobqueuerows) to group those
 samples by operation.
 
-```python
+```text
 JobQueue(
     registry, process, query, count, resuming, queued_status='queued',
     running_status='running', cache='default', prefix='job',
@@ -535,7 +535,7 @@ Choose work across related Django models. Set `relation` to the child’s foreig
 to the reverse relation. Supply the runnable states for each model and the ordering within one task set.
 Selection chooses candidates. The worker still needs to reserve each row.
 
-```python
+```text
 QueuePolicy(
     task_sets, tasks, relation, children, task_order, task_set_states,
     task_states, oldest=('retry_at', 'pk'), newest=('-retry_at', '-pk'),
@@ -568,7 +568,7 @@ Select a task within the preferred or next task set, preserving `task_order` ins
 Use fresh machine heartbeats to distribute work across peers. Treat the result as a preference
 and recheck ownership when claiming the task set.
 
-```python
+```text
 preferred(
     active, *, machines, machine_id, orders, resource, fallback, resolve,
     spare=False,
@@ -589,7 +589,7 @@ a shared worker defers locally so a peer with different limits can still take th
 Combine queues for parents, tasks and maintenance with a [`QueuePolicy`](#queuepolicy). Pass [`run_due`](#tasksetqueuerun_due) to a
 [`Scheduler`](#scheduler) to handle one unit of work per pass.
 
-```python
+```text
 TaskSetQueue(
     task_sets, tasks, policy, maintenance, cleanup, preferred=None,
     allowed=None,
@@ -611,7 +611,7 @@ Check child deadlines and the parent reservation before starting a task set. Sta
 when this returns `None`. A result of `True` means the pass handled the transition. `False` leaves
 the task set for another pass.
 
-```python
+```text
 reconcile_task_set(
     task_set, tasks, *, runnable, open_states, lock_seconds, finished, finish,
 )
@@ -661,7 +661,7 @@ Calculate a request limit for the current worker count and active requests. `Non
 
 Return the slot count from [`task_slot_decision()`](#resourceadmissiontask_slot_decision) when the caller only needs the remaining capacity.
 
-```python
+```text
 additional_task_slots(
     configured, active, observed_cost, *, task_set_id=None, minimum_free=0,
     active_memory=None, initial=1,
@@ -674,7 +674,7 @@ Return the number of additional tasks that can start and a reason when resources
 Supply memory estimates in bytes. The decision accounts for active tasks, free space reserved by
 `minimum_free` and recent pressure. Partial pressure can still allow one task to make progress.
 
-```python
+```text
 task_slot_decision(
     configured, active, observed_cost, *, task_set_id=None, minimum_free=0,
     active_memory=None, initial=1,
@@ -835,7 +835,7 @@ Create one scanner per checkpoint file. Each pass gives your scan functions the 
 budget. They update the state and report how much work they did. The scanner saves the new state as JSON so the
 next pass can continue where it stopped.
 
-```python
+```text
 Scanner(
     checkpoint, scans, *, interval=1800, budget=20, settle_seconds=3600,
     admission=None, target=None, previous_jobs=None, exited='exited',
@@ -876,7 +876,7 @@ Select the first eligible primary key, or `None`. The default order is earliest 
 then primary key. Use `newest_first=True` to reverse the ordering. With `affinity`, supply `matches`
 to skip jobs assigned to other machines. Claim the selected row before starting work.
 
-```python
+```text
 first_due_id(
     queryset, *, due=None, ordering=('retry_at', 'pk'), affinity=None,
     matches=None, newest_first=False,
@@ -893,7 +893,7 @@ read-only. Return a positive number of seconds from `next_delay()` to wait for d
 Use `daemon=True` to keep checking for new work. In this mode `recover` runs every 30 seconds even on a
 busy queue. The scanner and database optimization run on idle passes. Pass a [`Scheduler`](#scheduler) to combine queues.
 
-```python
+```text
 run_pending(
     run_next, *, daemon=False, idle_seconds=2.0, check_shutdown=None,
     read_only=None, recover=None, scanner=None, config=None, optimize=None,
@@ -1084,7 +1084,7 @@ TaskSetCleanupEvent
 TaskSetReleaseEvent
 ```
 
-```python
+```text
 TaskSetRunner(
     task_set, *, task_set_id, abort_event, admission, slots=None, bus=None,
 )
@@ -1198,7 +1198,7 @@ Poll for cancellation and individual task stops. Return `True` when the caller n
 announce cancellation or `False` when an abort already reached the runner. An optional
 `check` receives the active IDs at the slower `interval`.
 
-```python
+```text
 async watch(
     *, poll_interval=1.0, check=None, interval=60,
     error_message='Could not check active tasks',

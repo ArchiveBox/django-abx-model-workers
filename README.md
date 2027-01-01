@@ -4,14 +4,13 @@
 ![Django 5.2+](https://img.shields.io/badge/Django-5.2%2B-0C4B33?logo=django&logoColor=white)
 ![Python 3.13+](https://img.shields.io/badge/Python-3.13%2B-306998?logo=python&logoColor=white)
 
-⚙️ **Use Django model rows as a background job queue.** A worker is a process that picks up due rows and runs your code. Keep the work, its status and its next retry together in SQLite or PostgreSQL, without operating a separate message broker.
+⚙️ **Run background jobs using Django’s existing database as the queue.**
 
-- **Resume interrupted work.** A worker reserves each job until a deadline. If it exits, another worker can pick up the job when the deadline passes.
-- **Process large imports in stages.** Scan a few files at a time, save your place and run tasks for each import in the order you choose.
-- **Share work across machines.** Choose which machines can run a job. Skip groups another worker owns and recover unfinished tasks after a restart.
-- **Keep web requests responsive.** Limit parallel work as CPU, memory or disk pressure rises. Let running jobs finish as the limit falls.
-- **Schedule recurring work.** Check for due reports or expire old records between batches. Pause and resume individual jobs.
-- **See what’s running.** Add worker and log pages to Django admin or show task progress, queue counts and resource use on a page.
+- Schedule, pause and resume jobs.
+- Retry interrupted jobs and resume work from saved progress.
+- Distribute work across machines.
+- Limit parallel tasks based on available resources.
+- Check worker logs in Django admin and show live progress on a web page.
 
 ![A scanner queues four installed Python packages for inspection](https://raw.githubusercontent.com/ArchiveBox/django-model-workers/main/docs/images/scanner.png)
 
@@ -78,15 +77,15 @@ flowchart LR
     D -->|finish| E[Completed]
 ```
 
-- **Claims** · `claim_processing_lock()` reserves the row for 60 seconds by moving `retry_at` into the future. If the worker stops, another can try after the deadline. Make repeated attempts safe for any side effects.
-- **Completion** · `update_and_requeue()` checks that the worker still owns the same deadline. Set `retry_at=None` to leave the queue. The default final status is `completed`.
-- **Scheduling** · `run_pending(run_next)` stops when `run_next()` returns false. Pass `daemon=True` to keep checking for work.
+- **Claims** · `claim_processing_lock()` reserves a job for 60 seconds. Another worker can retry it after that.
+- **Completion** · `update_and_requeue()` checks ownership before saving the result. Set `retry_at=None` to remove the job from the queue.
+- **Scheduling** · `daemon=True` keeps the worker running between jobs.
 
 ![The worker finishes three packages while Django is paused, then resumes Django](https://raw.githubusercontent.com/ArchiveBox/django-model-workers/main/docs/images/pause.png)
 
-🔎 **Discovery** · [Scanner](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scanner.py) shares a budget across scan functions and saves a JSON checkpoint between passes. [See the inventory model, scanner and worker together](https://github.com/ArchiveBox/django-model-workers/blob/main/tests/inventory/models.py).
+🔎 **Large imports** · [Scan files in batches](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scanner.py) and resume from the last saved position. [See the inventory model, scanner and worker together](https://github.com/ArchiveBox/django-model-workers/blob/main/tests/inventory/models.py).
 
-⚡ **Concurrency** · [TaskRunner](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/runner.py) tracks asynchronous tasks by ID, waits for completions and refills available slots. [ResourceAdmission](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/resource_admission.py) estimates how many tasks fit using CPU capacity, available memory and measured child process usage.
+⚡ **Concurrency** · [TaskRunner](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/runner.py) starts new work as tasks finish. [ResourceAdmission](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/resource_admission.py) limits parallel work according to available CPU and memory.
 
 ![Installed versions and file counts after all four jobs finish](https://raw.githubusercontent.com/ArchiveBox/django-model-workers/main/docs/images/finished.png)
 
@@ -97,8 +96,8 @@ flowchart LR
 - **[Schedule jobs from several models](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scheduler.py).** Give each model a `ModelQueue` with a handler that claims the row and saves its result. `Scheduler` checks queues in order and runs maintenance between jobs. `Periodic` sets the interval and `Retention` deletes expired rows in batches.
 - **[Pause or retry a job](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/models.py).** Call `row.pause()` to take the row out of the queue and `row.resume(when=...)` to schedule its return. Use [`renew_process_claim()`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/claims.py) to extend a reservation during a long command.
 - **[Run several tasks at once](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/runner.py).** `TaskRunner` tracks each task by ID. Request a stop with `stop_task()` or let an operator choose **abort**, **retry** or **skip** after an interruption.
-- **[Distribute work](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/queues.py).** `QueuePolicy` and `GroupQueue` select due tasks, respect machine affinity and skip groups claimed elsewhere. [Recover unfinished groups and tasks](https://github.com/ArchiveBox/django-model-workers/blob/main/tests/test_queues.py) after a restart.
-- **[Run queued commands](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/jobs.py).** `run_next_job()` checks the requested command against your registry before launching a child process. An unknown command or a failed launch marks the request as failed.
+- **[Distribute work](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/queues.py).** Use `QueuePolicy` and `GroupQueue` to restrict jobs to eligible machines and skip groups that another worker has claimed. [Recover unfinished groups and tasks](https://github.com/ArchiveBox/django-model-workers/blob/main/tests/test_queues.py) after a restart.
+- **[Run queued commands](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/jobs.py).** `run_next_job()` checks the requested command against the registered commands before launching a child process. An unknown command or a failed launch marks the request as failed.
 
 To report queue counts once a minute while the worker above runs continuously, pass a scheduler to `run_pending()`.
 
@@ -140,4 +139,4 @@ With [django-live-progress](https://github.com/ArchiveBox/django-live-progress),
 
 - Whether a local or remote worker is running and how many waiting and active jobs the viewer can access.
 - Whether a task is active, waiting for a retry or past its deadline.
-- CPU and memory samples collected even when the progress page is closed.
+- CPU and memory usage over time.

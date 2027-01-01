@@ -2,8 +2,8 @@ from importlib.metadata import distribution, packages_distributions
 
 from django.db import models
 
-from django_model_workers.models import ModelWithQueue
-from django_model_workers.scheduler import first_due_id
+from django_abx_model_workers.models import ModelWithQueue
+from django_abx_model_workers.scheduler import first_due_id
 
 
 class Package(ModelWithQueue):

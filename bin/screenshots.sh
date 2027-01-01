@@ -47,7 +47,7 @@ window=$(xdotool search --onlyvisible --pid "$term" | head -1)
 xdotool windowfocus "$window"
 send 'import django; django.setup()'
 send 'from pathlib import Path'
-send 'from django_model_workers.scanner import Scanner'
+send 'from django_abx_model_workers.scanner import Scanner'
 send 'from inventory.models import Package, find_packages'
 send 'scan = Scanner(Path("packages.json"), lambda: [find_packages], budget=4)'
 send 'scan()'
@@ -61,7 +61,7 @@ xdotool windowsize --sync --usehints "$window" 98 14
 xdotool key ctrl+l
 sleep 0.1
 send 'Package.status_counts()'
-send 'from django_model_workers.scheduler import run_pending'
+send 'from django_abx_model_workers.scheduler import run_pending'
 send 'from inventory.models import run_next'
 send 'run_pending(run_next)'
 send 'rows = Package.objects.order_by("name")'

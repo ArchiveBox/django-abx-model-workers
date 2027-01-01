@@ -2,7 +2,7 @@
 
 Create one `WorkerViews` instance and register its four views with `django-admin-data-views`.
 Choose the route prefixes in your admin settings. For example, with `workers/` and `logs/`
-the [views](django_model_workers/views.py) handle these requests.
+the [views](django_abx_model_workers/views.py) handle these requests.
 
 #### `GET workers/`
 

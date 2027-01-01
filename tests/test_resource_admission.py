@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from django_model_workers import resource_admission as resources
-from django_model_workers.resource_admission import ResourceAdmission, disk_backed_swap_free_bytes
+from django_abx_model_workers import resource_admission as resources
+from django_abx_model_workers.resource_admission import ResourceAdmission, disk_backed_swap_free_bytes
 
 
 def test_idle_job_can_progress_during_http_io_without_admitting_parallel_work():

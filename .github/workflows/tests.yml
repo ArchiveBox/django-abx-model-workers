@@ -20,7 +20,7 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_DB: django_model_workers_test
+          POSTGRES_DB: django_abx_model_workers_test
           POSTGRES_PASSWORD: postgres
         ports: ["5432:5432"]
         options: >-
@@ -38,7 +38,7 @@ jobs:
           uv sync --locked --no-install-project --extra admin
           uv run --no-sync ruff check
           uv run --no-sync ruff format --check
-          uv run --no-sync pyright django_model_workers
+          uv run --no-sync pyright django_abx_model_workers
           uv build
       - name: SQLite
         run: uv run --no-sync --with dist/*.whl python -I -m pytest -xq
@@ -47,7 +47,7 @@ jobs:
           PGHOST: localhost
           PGUSER: postgres
           PGPASSWORD: postgres
-          PGDATABASE: django_model_workers_test
+          PGDATABASE: django_abx_model_workers_test
         run: uv run --no-sync --with dist/*.whl python -I -m pytest -xq
       - name: Capture Django shell in xterm
         if: matrix.python == '3.14'

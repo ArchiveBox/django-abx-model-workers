@@ -12,8 +12,8 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from inventory.models import Package, find_packages, run_next
 
-from django_model_workers import RETRY_AT_MAX
-from django_model_workers.claims import (
+from django_abx_model_workers import RETRY_AT_MAX
+from django_abx_model_workers.claims import (
     after_lifecycle_locks,
     claim_lost,
     claim_scope,
@@ -22,7 +22,7 @@ from django_model_workers.claims import (
     lifecycle_locks_held,
     renew_process_claim,
 )
-from django_model_workers.events import (
+from django_abx_model_workers.events import (
     TaskCompletedEvent,
     TaskSetAbortEvent,
     TaskSetCleanupEvent,
@@ -33,9 +33,9 @@ from django_model_workers.events import (
     WorkerStartEvent,
     WorkerStopEvent,
 )
-from django_model_workers.runner import TaskRunner
-from django_model_workers.scanner import Scanner, read_checkpoint
-from django_model_workers.scheduler import first_due_id, run_pending, wait_for_db_change
+from django_abx_model_workers.runner import TaskRunner
+from django_abx_model_workers.scanner import Scanner, read_checkpoint
+from django_abx_model_workers.scheduler import first_due_id, run_pending, wait_for_db_change
 
 
 @pytest.mark.django_db(transaction=True)
@@ -203,7 +203,7 @@ def test_daemon_picks_up_a_scan_and_shuts_down(tmp_path):
 
 @pytest.mark.django_db(transaction=True)
 def test_ordered_queues_process_installed_packages(tmp_path):
-    from django_model_workers.scheduler import ModelQueue, Scheduler
+    from django_abx_model_workers.scheduler import ModelQueue, Scheduler
 
     def record(row):
         if not row.claim_processing_lock():
@@ -230,8 +230,8 @@ def test_ordered_queues_process_installed_packages(tmp_path):
 
 @pytest.fixture
 def package_task_set():
-    from django_model_workers.resource_admission import ResourceAdmission
-    from django_model_workers.task_sets import TaskSetRunner
+    from django_abx_model_workers.resource_admission import ResourceAdmission
+    from django_abx_model_workers.task_sets import TaskSetRunner
 
     class Packages(TaskSetRunner[tuple[str, ...], str, int]):
         def limits(self, config):

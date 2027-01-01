@@ -231,7 +231,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "django-model-workers"
+name = "django-abx-model-workers"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

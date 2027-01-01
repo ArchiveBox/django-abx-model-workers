@@ -84,7 +84,7 @@ class _LifecycleLockState:
 _registry_lock = threading.Lock()
 _registry_pid = os.getpid()
 _registry: dict[str, _LifecycleLockState] = {}
-_held_locks: ContextVar[tuple[_LifecycleLockState, ...]] = ContextVar("django_model_workers.lifecycle_locks", default=())
+_held_locks: ContextVar[tuple[_LifecycleLockState, ...]] = ContextVar("django_abx_model_workers.lifecycle_locks", default=())
 
 
 def lifecycle_locks_held() -> bool:
@@ -149,7 +149,7 @@ def lifecycle_lock(key: str, lock_path: Path) -> Generator[None]:
             callback()
 
 
-_claim_lost: ContextVar[threading.Event | None] = ContextVar("django_model_workers.claim_lost", default=None)
+_claim_lost: ContextVar[threading.Event | None] = ContextVar("django_abx_model_workers.claim_lost", default=None)
 
 
 def _reset_after_fork() -> None:

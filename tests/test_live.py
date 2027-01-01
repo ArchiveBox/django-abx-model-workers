@@ -11,8 +11,8 @@ from django.core.cache import cache
 from django.utils import timezone
 from inventory.models import Package, find_packages
 
-from django_model_workers.live import QueueStatus, ResourceUsage, WorkerStatus, queue_status
-from django_model_workers.resource_admission import ResourceAdmission
+from django_abx_model_workers.live import QueueStatus, ResourceUsage, WorkerStatus, queue_status
+from django_abx_model_workers.resource_admission import ResourceAdmission
 
 
 @pytest.mark.django_db

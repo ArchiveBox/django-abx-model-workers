@@ -6,10 +6,10 @@ from django.db.models import OuterRef, Q
 from django.utils import timezone
 from inventory.models import Package, PackageFile, run_next
 
-from django_model_workers import RETRY_AT_MAX
-from django_model_workers.claims import lifecycle_lock
-from django_model_workers.queues import QueuePolicy, TaskSetQueue, reconcile_task_set, recover_task_sets, recover_tasks
-from django_model_workers.scheduler import ModelQueue, Periodic, Scheduler, dispatch
+from django_abx_model_workers import RETRY_AT_MAX
+from django_abx_model_workers.claims import lifecycle_lock
+from django_abx_model_workers.queues import QueuePolicy, TaskSetQueue, reconcile_task_set, recover_task_sets, recover_tasks
+from django_abx_model_workers.scheduler import ModelQueue, Periodic, Scheduler, dispatch
 
 pytestmark = pytest.mark.django_db
 states = ("queued", "started")

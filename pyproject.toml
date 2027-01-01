@@ -8,6 +8,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "django>=5.2",
+    "abxbus>=2.5.117",
     "psutil>=6",
     "atomicwrites>=1.4.1",
 ]

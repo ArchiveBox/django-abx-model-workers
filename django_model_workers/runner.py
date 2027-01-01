@@ -1,9 +1,12 @@
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Coroutine
-from contextvars import Context
-from typing import Any, Protocol
+from collections.abc import Awaitable, Callable
+from typing import Protocol
 
+from abxbus import EventBus
+from abxbus.event_handler import EventHandlerAbortedError, EventHandlerCancelledError
+
+from .events import GroupAbortEvent, GroupAdmissionEvent, GroupDeferredEvent, TaskCompletedEvent, TaskStartEvent, TaskStopEvent
 from .resource_admission import RESOURCE_RECHECK_SECONDS, ProcessTreeMemorySample, ResourceAdmission
 
 
@@ -22,13 +25,17 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
     task_label = "Task"
     error_message = "One or more tasks failed"
 
-    def __init__(self, admission: ResourceAdmission | None = None) -> None:
+    def __init__(self, admission: ResourceAdmission | None = None, *, bus: EventBus | None = None) -> None:
         self.admission = admission or ResourceAdmission()
         self.algorithm: Policy | None = None
         self.requeue_on_pressure = False
-        self.signal_abort_requested = False
+        self.bus = bus if bus is not None else EventBus(event_concurrency="parallel")
+        self.bus.on(TaskStopEvent, self.on_TaskStopEvent)
+        self._wake = asyncio.Event()
+        self._abort: GroupAbortEvent | None = None
+        self._admission: GroupAdmissionEvent | GroupDeferredEvent | None = None
         self.tasks: dict[str, asyncio.Task[None]] = {}
-        self.stopping: set[str] = set()
+        self._stops: dict[str, TaskStopEvent] = {}
         self.max_concurrent_tasks = 1
         self._warmup_task_id: str | None = None
         self._memory_baseline: int | None = None
@@ -37,12 +44,27 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         self._memory_overlap: set[str] = set()
         self._memory_peak_sample: tuple[ProcessTreeMemorySample, int, int, int | None] | None = None
         self._observed_task_cost: int | None = None
-        self.resource_deferred = False
-        self._initial_task_admitted = False
 
-    @staticmethod
-    def is_external_task_cancelled(error: asyncio.CancelledError) -> bool:
-        return True
+    @property
+    def resource_deferred(self) -> bool:
+        return isinstance(self._admission, GroupDeferredEvent) and self._admission.reason == "pressure"
+
+    def stopped(self, task_id: str) -> bool:
+        return task_id in self._stops
+
+    def wake(self) -> None:
+        # Capacity can change before a task finishes. Use one signal for
+        # both paths so no per-iteration waiter has to be spawned or cancelled.
+        signal = self.algorithm.refill if self.algorithm else None
+        (signal or self._wake).set()
+
+    async def on_TaskStopEvent(self, event: TaskStopEvent) -> None:
+        task = self.tasks.get(event.task_id)
+        if task and not task.done() and not self.stopped(event.task_id):
+            self._stops[event.task_id] = event
+            if event.reason == "ownership":
+                task.cancel()
+            self.wake()
 
     def other_slots(self) -> int:
         return 0
@@ -52,7 +74,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         """Override this method to extend database reservations for tasks that are still running."""
 
     async def admission_stopped(self) -> bool:
-        return self.signal_abort_requested
+        return self._abort is not None
 
     async def wait_for_resource_admission(self) -> bool:
         return not self.resource_deferred
@@ -61,16 +83,10 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
     async def refill(self) -> None:
         """Override this method to start more tasks when capacity becomes available."""
 
-    async def start_task(
-        self,
-        task_id: str,
-        run: Callable[[], Coroutine[Any, Any, None]],
-        *,
-        context: Context | None = None,
-    ) -> asyncio.Task[None] | None:
-        """Start one coroutine and track it by ID. Return the new task, or `None` if that ID is already running."""
-        task = self.tasks.get(task_id)
-        if task is not None and not task.done():
+    async def start_task(self, task_id: str) -> asyncio.Task[None] | None:
+        # Completed entries still own their result until the scheduler consumes
+        # it. Replacing one here could silently lose a failure.
+        if task_id in self.tasks:
             return None
         # Admission already sampled the active tree for the entire batch.
         # Walking every child process's page tables again between starts delays
@@ -84,120 +100,104 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
             self._memory_overlap.clear()
             if self._observed_task_cost is None:
                 self._warmup_task_id = task_id
-        task = asyncio.create_task(run(), context=context)
-        self._initial_task_admitted = False
+        event = TaskStartEvent(task_id=task_id)
+        task = asyncio.create_task(self._execute(event))
         self.tasks[task_id] = task
-
-        def forget(owner: asyncio.Task[None]) -> None:
-            # A late callback must not clear a replacement task's stop request.
-            if self.tasks.get(task_id) in (None, owner):
-                self.stopping.discard(task_id)
-
-        task.add_done_callback(forget)
+        self._admission = None
         return task
 
-    def stop_task(self, task_id: str) -> bool:
-        task = self.tasks.get(task_id)
-        if task is None or task.done() or task_id in self.stopping:
-            return False
-        self.stopping.add(task_id)
-        return True
+    async def _execute(self, event: TaskStartEvent) -> None:
+        # Emit from the scheduling context so abxbus keeps the actual lineage.
+        # The owning task also covers completion observers and their writes.
+        failure = None
+        try:
+            await self.bus.emit(event).now()
+            await event.event_results_list()
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            try:
+                completed = await self.bus.emit(
+                    TaskCompletedEvent(
+                        task_id=event.task_id,
+                        cancelled=isinstance(failure, asyncio.CancelledError) or self.stopped(event.task_id),
+                        error=str(failure) if failure else "",
+                    )
+                ).now()
+                await completed.event_results_list()
+            except BaseException as error:
+                if failure is None:
+                    raise
+                failure.add_note(f"Task completion also failed: {error}")
+            finally:
+                self.wake()
 
     async def stop_tasks(self) -> None:
-        """Allow running tasks up to five seconds to finish, then cancel any still running. An abort skips the wait."""
         if not self.tasks:
             return
-        tasks = list(self.tasks.values())
-        if self.signal_abort_requested:
-            done = {task for task in tasks if task.done()}
-            pending = set(tasks) - done
-        else:
-            done, pending = await asyncio.wait(tasks, timeout=5.0)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*done, *pending, return_exceptions=True)
-        self.tasks.clear()
+        if self._abort is None:
+            await asyncio.wait(self.tasks.values(), timeout=5.0)
+        for task in self.tasks.values():
+            if not task.done():
+                task.cancel()
+        await self.wait_for_tasks(drain=True)
 
-    async def wait_for_tasks(self, *, refill: Callable[[], Awaitable[None]] | None = None) -> bool:
-        # Report when cancelled work closed admission even if draining raised no error.
-        """Wait for work to finish, calling `refill()` as slots open. Return `True` when the queue is drained. Task
-        failures are raised after other active tasks finish.
-        """
-        if refill is None:
-            refill = self.refill
-        task_errors: list[Exception] = []
-        stop_scheduling = False
+    async def wait_for_tasks(self, *, refill: Callable[[], Awaitable[None]] | None = None, drain: bool = False) -> bool:
+        """Settle each admitted task once, including work that finished before the first wait."""
+        errors: list[Exception] = []
+        cancelled = None
+        stopped = drain
+        signal = (self.algorithm.refill if self.algorithm else None) or self._wake
         while True:
-            pending_tasks: list[asyncio.Task[None]] = []
-            for task_id, task in list(self.tasks.items()):
-                if task.done():
-                    if self.tasks.get(task_id) is task:
-                        self.tasks.pop(task_id, None)
-                    self._finish_warmup_task(task_id)
-                    try:
-                        task.result()
-                    except asyncio.CancelledError as err:
-                        if self.is_external_task_cancelled(err):
-                            raise
-                        stop_scheduling = True
-                    except Exception as err:
-                        task_errors.append(err)
-                        stop_scheduling = True
-                    continue
-                pending_tasks.append(task)
-            if not pending_tasks:
-                if task_errors:
-                    if len(task_errors) == 1:
-                        raise task_errors[0]
-                    raise ExceptionGroup(self.error_message, task_errors)
-                if stop_scheduling:
-                    return False
-                if self.resource_deferred and not await self.wait_for_resource_admission():
-                    return False
-                await refill()
-                if self.resource_deferred and not self.requeue_on_pressure:
-                    continue
-                if not self.tasks:
-                    return True
-                continue
-            await self.heartbeat_active_leases()
-            # Waiting on I/O can make room for another task before a single
-            # task completes. Coalesce completions without polling faster.
-            signal = self.algorithm.refill if self.algorithm else None
-            wake = asyncio.create_task(signal.wait()) if signal and not stop_scheduling else None
-            try:
-                waiting = [*pending_tasks, wake] if wake else pending_tasks
-                done, _pending = await asyncio.wait(waiting, timeout=RESOURCE_RECHECK_SECONDS, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                if wake:
-                    wake.cancel()
-            if signal and wake in done:
-                done = {task for task in done if task is not wake}
-                signal.clear()
-            if not done:
-                if not stop_scheduling:
-                    await refill()
-                continue
-            await self._observe_task_memory()
-            for task in done:
-                for task_id, tracked_task in list(self.tasks.items()):
-                    if tracked_task is task:
-                        self.tasks.pop(task_id, None)
-                        self._finish_warmup_task(task_id)
-                        break
+            # Clear before any await so a completion during sampling or
+            # admission cannot be lost. Completed tasks still count in the peak.
+            signal.clear()
+            done = [(key, task) for key, task in self.tasks.items() if task.done()]
+            if done:
+                await self._observe_task_memory()
+            for key, task in done:
+                del self.tasks[key]
+                stop = self._stops.pop(key, None)
+                self._finish_warmup_task(key)
                 try:
                     task.result()
-                except asyncio.CancelledError as err:
-                    if self.is_external_task_cancelled(err):
-                        raise
-                    stop_scheduling = True
-                except Exception as err:
-                    task_errors.append(err)
-                    stop_scheduling = True
-            if self.tasks and await self.admission_stopped():
-                stop_scheduling = True
-            if not stop_scheduling:
-                await refill()
+                except (EventHandlerAbortedError, EventHandlerCancelledError):
+                    stopped = True
+                except asyncio.CancelledError as error:
+                    stopped = True
+                    if not drain and stop is None:
+                        cancelled = error
+                except Exception as error:
+                    errors.append(error)
+                    stopped = True
+            if self.tasks:
+                await self.heartbeat_active_leases()
+                if await self.admission_stopped():
+                    stopped = True
+            if not stopped:
+                if not self.tasks and self.resource_deferred and not await self.wait_for_resource_admission():
+                    break
+                await (refill or self.refill)()
+                if not self.tasks and self.resource_deferred and not self.requeue_on_pressure:
+                    continue
+            if not self.tasks:
+                break
+            # A quiet batch still needs lease renewal and pressure checks.
+            try:
+                async with asyncio.timeout(RESOURCE_RECHECK_SECONDS):
+                    await signal.wait()
+            except TimeoutError:
+                pass
+        if cancelled:
+            for error in errors:
+                cancelled.add_note(str(error))
+            raise cancelled
+        if errors:
+            if len(errors) == 1:
+                raise errors[0]
+            raise ExceptionGroup(self.error_message, errors)
+        return not stopped
 
     async def _observe_task_memory(self) -> int | None:
         if self._memory_baseline is None:
@@ -301,25 +301,3 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         self._memory_batch_remaining = 0
         self._memory_overlap = set(self.tasks)
         self._warmup_task_id = None
-
-    async def drain_tasks(self) -> None:
-        # Wait for the current tasks to finish without starting more. Raise any errors after all tasks have settled.
-        task_errors: list[Exception] = []
-        while self.tasks:
-            done, _pending = await asyncio.wait(list(self.tasks.values()), return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                for task_id, tracked_task in list(self.tasks.items()):
-                    if tracked_task is task:
-                        self.tasks.pop(task_id, None)
-                        break
-                try:
-                    task.result()
-                except asyncio.CancelledError as err:
-                    if self.is_external_task_cancelled(err):
-                        raise
-                except Exception as err:
-                    task_errors.append(err)
-        if task_errors:
-            if len(task_errors) == 1:
-                raise task_errors[0]
-            raise ExceptionGroup(self.error_message, task_errors)

@@ -9,15 +9,29 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Coroutine, Hashable, Iterable, Sequence
-from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractContextManager, asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol, Self, TypedDict, Unpack
 
+from abxbus import BaseEvent, EventBus
 from asgiref.sync import sync_to_async
 from django.utils import timezone
 
 from . import ACTIVE_STATE_LEASE_SECONDS
 from .claims import claim_lost
+from .events import (
+    GroupAbortEvent,
+    GroupAdmissionEvent,
+    GroupCleanupEvent,
+    GroupDeferredEvent,
+    GroupReleaseEvent,
+    GroupStartEvent,
+    TaskStopEvent,
+    WorkerCleanupEvent,
+    WorkerFlushEvent,
+    WorkerStartEvent,
+    WorkerStopEvent,
+)
 from .resource_admission import RESOURCE_RECHECK_SECONDS, ResourceAdmission
 from .runner import TaskPolicy, TaskRunner
 
@@ -69,26 +83,25 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
     releases its share of the available slots on exit. Implement `defer()` to decide when busy workers should retry.
     """
 
-    def __init__(self, group: Group, *, group_id: str, admission: ResourceAdmission, slots: dict[str, int] | None = None):
-        super().__init__(admission)
+    def __init__(
+        self, group: Group, *, group_id: str, admission: ResourceAdmission, slots: dict[str, int] | None = None, bus: EventBus | None = None
+    ):
+        super().__init__(admission, bus=bus)
         self.group = group
         self.group_id = group_id
         self.slots = slots
         self._next_group_check = 0.0
-        self._scheduler_yielded = False
+        self.claimed: tuple[str, str, datetime] | None = None
+        self._worker: WorkerStartEvent | WorkerStopEvent | None = None
+        self.bus.on(GroupAbortEvent, self.on_GroupAbortEvent)
         self._last_lease_heartbeat_at = 0.0
         self._run_task: asyncio.Task | None = None
         self._cancel_watcher: asyncio.Task | None = None
         self._interrupt_choice: asyncio.Future[Literal["abort", "retry", "skip"]] | None = None
-        self.user_aborted = False
-        self._execution_interrupted = False
-        self.skip_wait_until_idle = False
-        self._run_started = False
 
-    @abstractmethod
     async def enqueue(self, key: Key, /) -> None:
-        # Start the selected job. Use `admit_task()` to check available resources before allocating them.
-        ...
+        if await self.admit_task():
+            await self.start_task(str(key))
 
     @abstractmethod
     def pending(self, active: Sequence[Key | str], slots: int, /) -> list[Key]:
@@ -134,7 +147,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                 with operation():
                     check_shutdown()
                     runner = create()
-                    runner.run_group(runner.run)
+                    runner.run_group()
                 if runner.resource_deferred and retry_deferred:
                     time.sleep(RESOURCE_RECHECK_SECONDS)
             finally:
@@ -142,130 +155,73 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
 
         run_in_thread(execute, name=name)
 
-    async def run(self) -> None:
-        raise NotImplementedError
-
-    def run_group(self, run: Callable[[], Coroutine[Any, Any, None]]) -> None:
-        # Run an asynchronous operation from synchronous code and release the group’s slot even when it fails.
+    def run_group(self) -> None:
         if self.slots is not None:
             self.slots[self.group_id] = 1
         try:
-            asyncio.run(run())
+            asyncio.run(self.run())
         finally:
             if self.slots is not None:
                 self.slots.pop(self.group_id, None)
 
-    async def run_services[State](
-        self,
-        *,
-        load: Callable[[], Awaitable[State]],
-        execute: Callable[[State], Awaitable[None]],
-        stop: Callable[[], Awaitable[object]],
-        close: Callable[[], Awaitable[object]],
-        flush: Callable[[], Awaitable[object]] | None = None,
-        cleanup: Sequence[Callable[[], Awaitable[None]]] = (),
-        release: Sequence[Callable[[], Awaitable[None]]] = (),
-        progress: Callable[[], AbstractContextManager | None] | None = None,
-        on_admission: Callable[[], None] | None = None,
-        claimed: tuple[str, str, datetime] | None = None,
-    ) -> None:
-        """Load state, execute the work, stop producers and close resources. Pass a context manager factory as `progress`
-        to keep a display open until pending writes finish.
-        """
-        self._run_started = True
-        started = False
+    async def run(self) -> None:
+        """Run one group. Only the outer owner may wait for idle and destroy the bus."""
         failures: list[BaseException] = []
+        admitted = False
+        self._run_task = asyncio.current_task()
 
-        async def finish(service: Callable[[], Awaitable[object]]) -> None:
-            # A failed write or cancellation must not strand the remaining
-            # resources or the claim. Re-raise after the last release.
+        async def deliver(event: BaseEvent) -> None:
+            await self.bus.emit(event).now()
+            await event.event_results_list()
+
+        async def finish(operation: Awaitable[object]) -> None:
             try:
-                await service()
+                await operation
             except BaseException as error:
                 failures.append(error)
 
-        async def stop_producers() -> None:
-            try:
-                await stop()
-                if flush:
-                    await flush()
-            except TimeoutError:
-                pass
-
-        async def shutdown(producers: Callable[[], Awaitable[object]]) -> None:
-            # Stop producers before consumers so final writes still have a
-            # recipient. Clear the task before any await to prevent re-entry.
-            task, self._run_task = self._run_task, None
-            if task is not None and task.cancelling():
-                # A signal can stop admission before the next suspension.
-                # Deliver that cancellation here, not inside a release callback.
-                await finish(lambda: asyncio.sleep(0))
-            await finish(producers)
-            await finish(self.stop_tasks)
-            await finish(close)
-
-        self._run_task = asyncio.current_task()
         try:
-            if not await self.wait_for_resource_admission(claimed=claimed):
-                return
-            if on_admission is not None:
-                on_admission()
-            # Startup and its first job share a slot. Rechecking just after
-            # allocating resources can repeatedly tear down a healthy worker.
-            self._initial_task_admitted = True
-            started = True
-            state = await load()
-            self._observed_task_cost = self.admission.observed_task_cost
-            ui = progress() if progress else None
-            with ui if ui is not None else nullcontext():
-                try:
-                    await execute(state)
-                except BaseException as error:
-                    # The progress context must see the original exception,
-                    # even if its own exit also fails.
-                    failures.append(error)
-                    raise
-                finally:
-                    await shutdown(stop_producers)
+            if await self.wait_for_resource_admission(claimed=self.claimed):
+                admitted = True
+                self._admission = GroupAdmissionEvent(group_id=self.group_id)
+                await deliver(self._admission)
+                if not await self.cancelled():
+                    self._worker = WorkerStartEvent(group_id=self.group_id)
+                    await deliver(self._worker)
+                    self._observed_task_cost = self.admission.observed_task_cost
+                    if not await self.cancelled():
+                        await deliver(GroupStartEvent(group_id=self.group_id))
         except BaseException as error:
-            if not failures or failures[0] is not error:
-                failures.append(error)
+            failures.append(error)
         finally:
-            if self._run_task is not None:
-                # Startup failed or admission was deferred, so no work ran.
-                await shutdown(stop)
-            for service in cleanup:
-                await finish(service)
-            for service in release:
-                # A heartbeat can report takeover during any awaited step.
-                if not started or claim_lost():
-                    break
-                await finish(service)
-            if self.user_aborted:
-                failures.insert(0, KeyboardInterrupt())
-            if failures:
-                primary, *secondary = failures
-                for error in secondary:
-                    primary.add_note(f"Worker cleanup also failed: {type(error).__name__}: {error}")
-                raise primary
+            # A signal during admission can be pending until the next suspension.
+            # Receive it before attempting any of the independent cleanup writes.
+            task, self._run_task = self._run_task, None
+            self._worker = WorkerStopEvent(group_id=self.group_id)
+            if task and task.cancelling():
+                await finish(asyncio.sleep(0))
+            await finish(deliver(self._worker))
+            await finish(self.stop_tasks())
+            if admitted:
+                await finish(self.bus.wait_until_idle(timeout=1 if self.execution_interrupted() else 30))
+                await finish(deliver(WorkerFlushEvent(group_id=self.group_id)))
+            await finish(deliver(WorkerCleanupEvent(group_id=self.group_id)))
+            await finish(deliver(GroupCleanupEvent(group_id=self.group_id)))
+            if admitted and not claim_lost():
+                await finish(deliver(GroupReleaseEvent(group_id=self.group_id)))
+            await finish(self.bus.destroy(clear=False))
+        if self.user_aborted:
+            failures.insert(0, KeyboardInterrupt())
+        if failures:
+            primary, *secondary = failures
+            for error in secondary:
+                primary.add_note(f"Worker cleanup also failed: {type(error).__name__}: {error}")
+            raise primary
 
     async def measure_initial_cost(self) -> None:
         # Include the worker's footprint before admitting parallel jobs.
         if self._observed_task_cost is None:
             self._observed_task_cost = await asyncio.to_thread(self.admission.process_tree_memory)
-
-    def interrupt(self, *, force: Callable[[], None], draining: Callable[[], None], pause: Callable[[], Coroutine[Any, Any, None]]) -> None:
-        # During teardown there is no live task to receive a pause. Record
-        # user intent and keep the second interrupt available for force exit.
-        if self.user_aborted:
-            force()
-        elif self._run_task is None:
-            self.user_aborted = True
-            draining()
-        elif self._interrupt_choice is not None:
-            self.choose_interrupt_action("abort")
-        else:
-            asyncio.get_running_loop().create_task(pause())
 
     def interrupt_handlers(self, interrupt: Callable[[], None], *, interactive: bool) -> dict[signal.Signals, Callable[[], None]]:
         handlers = {signal.SIGINT: interrupt}
@@ -274,19 +230,37 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
             handlers[signal.SIGUSR2] = lambda: self.choose_interrupt_action("retry")
         return handlers
 
-    def request_abort(self, *, user: bool, interrupted: bool) -> None:
-        self.signal_abort_requested = True
-        self._execution_interrupted |= interrupted
-        self.user_aborted |= user
-        # A stop can race setup of the prompt transport. Release the
-        # waiter even when no further keypress or reply can arrive.
+    @property
+    def user_aborted(self) -> bool:
+        return self._abort is not None and self._abort.user_initiated
+
+    def request_abort(self, *, user: bool = False, error: str = "") -> None:
+        # A second signal may arrive before the event loop gets another turn.
+        # Record that exact event synchronously so a forced exit sees the choice.
+        event = GroupAbortEvent(group_id=self.group_id, user_initiated=user, error=error)
+        self._abort = event
+        self.bus.emit(event)
+
+    async def on_GroupAbortEvent(self, event: GroupAbortEvent) -> None:
+        if event.group_id != self.group_id:
+            return
+        if self._abort is None or event.user_initiated or (event.error and not self.user_aborted):
+            self._abort = event
+        self.wake()
         if self._interrupt_choice is not None and not self._interrupt_choice.done():
             self._interrupt_choice.set_result("abort")
 
-    async def interrupt_choice(self, prompt: Callable[[], None]) -> Literal["abort", "retry", "skip"]:
+    @property
+    def draining(self) -> bool:
+        return self._run_task is None
+
+    @property
+    def prompting(self) -> bool:
+        return self._interrupt_choice is not None
+
+    async def interrupt_choice(self) -> Literal["abort", "retry", "skip"]:
         self._interrupt_choice = asyncio.get_running_loop().create_future()
         try:
-            prompt()
             return await self._interrupt_choice
         finally:
             self._interrupt_choice = None
@@ -294,51 +268,49 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
     def choose_interrupt_action(self, choice: Literal["abort", "retry", "skip"]) -> None:
         if self._interrupt_choice is not None and not self._interrupt_choice.done():
             if choice == "abort":
-                self.user_aborted = True
+                self.request_abort(user=True)
             self._interrupt_choice.set_result(choice)
 
     def shutdown(self, sig: signal.Signals, *, daemon: bool) -> None:
         # A displaced owner must not turn a shutdown signal into a user's
         # terminal cancellation. Cleanup stays on the running task.
-        self.signal_abort_requested = self._execution_interrupted = self.skip_wait_until_idle = True
-        if not self._run_started and daemon:
+        if self._worker is None and self._run_task is None and daemon:
             raise SystemExit(128 + sig.value)
+        self.request_abort()
         if self._run_task is not None and not self._run_task.done():
             self._run_task.cancel()
 
     async def cancelled(self) -> bool:
-        return self.signal_abort_requested or claim_lost()
+        return self._abort is not None or claim_lost()
 
     async def abort_requested(self) -> bool:
         # Share one poll across all tasks. Outside that scope the database
         # is authoritative, including during installation and teardown.
         if self._cancel_watcher is None or self._cancel_watcher.done():
             return await self.cancelled()
-        return self.signal_abort_requested
+        return self._abort is not None
 
     async def watch(
         self,
-        on_cancel: Callable[[], Awaitable[None]],
         *,
         poll_interval: float = 1.0,
         check: Callable[[list[str]], Awaitable[None]] | None = None,
         interval: float = 60,
         error_message: str = "Could not check active tasks",
-    ) -> None:
+    ) -> bool:
         next_check = time.monotonic() + interval
         while True:
             await asyncio.sleep(poll_interval)
-            if self.signal_abort_requested:
-                return
+            if self._abort is not None:
+                return False
             # Check the parent first. A deletion committed between reads
             # must stop child writers before shutting down the whole group.
             cancelled = await self.cancelled()
             await self.stop_requested_tasks()
-            if self.signal_abort_requested:
-                return
+            if self._abort is not None:
+                return False
             if cancelled:
-                await on_cancel()
-                return
+                return True
             if check and self.tasks and time.monotonic() >= next_check:
                 next_check = time.monotonic() + interval
                 if keys := self.active_ids():
@@ -348,17 +320,22 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                         # Optional checks cannot disable cancellation.
                         self.logger.exception(error_message)
 
+    async def _deferred(self, reason: Literal["pressure", "priority"]) -> None:
+        self._admission = GroupDeferredEvent(group_id=self.group_id, reason=reason)
+        await self.bus.emit(self._admission).now()
+        await self._admission.event_results_list()
+
     async def admit_task(self) -> bool:
         # Return whether another job may start given the current resource limits and stop requests.
-        if self.resource_deferred or self._scheduler_yielded:
+        if isinstance(self._admission, GroupDeferredEvent):
             return False
         # Some tasks still hold a lease after releasing their execution slot.
-        if not self._initial_task_admitted and await sync_to_async(self.defer)(
+        if not isinstance(self._admission, GroupAdmissionEvent) and await sync_to_async(self.defer)(
             excluded=list(self.tasks),
             active=self.algorithm.capacity(len(self.tasks), self.max_concurrent_tasks)[0] if self.algorithm else None,
             requeue=self.requeue_on_pressure,
         ):
-            self.resource_deferred = True
+            await self._deferred("pressure")
             return False
         return not await self.admission_stopped()
 
@@ -377,11 +354,15 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
             self._cancel_watcher = None
             for task in reversed(tasks):
                 task.cancel()
-            for task in tasks:
-                await asyncio.gather(task, return_exceptions=True)
+            # Optional observers cannot suppress cleanup, but a failed
+            # cancellation watcher must be visible to the owning group.
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for result in results:
+                if isinstance(result, Exception):
+                    self.logger.error("Worker service failed", exc_info=result)
 
     def active_ids(self) -> list[str]:
-        return [key for key, task in self.tasks.items() if not task.done() and key not in self.stopping]
+        return [key for key, task in self.tasks.items() if not task.done() and not self.stopped(key)]
 
     async def renew_group(self, until: datetime) -> None:
         pass
@@ -401,13 +382,10 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         pass
 
     def execution_interrupted(self) -> bool:
-        return self._execution_interrupted or claim_lost()
+        return claim_lost() or bool(self._abort and not self._abort.user_initiated and not self._abort.error)
 
     async def admission_stopped(self, *, refresh_config: bool = False) -> bool:
-        return self.signal_abort_requested or self.execution_interrupted()
-
-    def can_refill(self) -> bool:
-        return True
+        return self._abort is not None or self.execution_interrupted()
 
     async def wait_for_resource_admission(self, *, claimed: tuple[str, str, datetime] | None = None) -> bool:
         # Foreground callers retain ownership
@@ -415,12 +393,14 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         while True:
             if await self.admission_stopped():
                 return False
-            self.resource_deferred = await sync_to_async(self.defer, thread_sensitive=True)(
+            deferred = await sync_to_async(self.defer, thread_sensitive=True)(
                 claimed=claimed if self.requeue_on_pressure else None,
                 requeue=self.requeue_on_pressure,
             )
-            if not self.resource_deferred:
+            if not deferred:
+                self._admission = None
                 return True
+            await self._deferred("pressure")
             if self.requeue_on_pressure:
                 return False
             await asyncio.sleep(RESOURCE_RECHECK_SECONDS)
@@ -444,11 +424,12 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
             renewed = await self.renew_task(task_id, lease_until)
             if renewed is False:
                 await self.stop_requested_tasks()
-                if task_id in self.stopping:
+                if self.stopped(task_id):
                     continue
                 task = self.tasks.get(task_id)
                 if task is not None and not task.done():
-                    task.cancel()
+                    stop = await self.bus.emit(TaskStopEvent(task_id=task_id, reason="ownership")).now()
+                    await stop.event_results_list()
 
     async def admission_capacity(self, config: Config) -> tuple[list[str], int, str | None] | None:
         # Let the owning wait loop settle finished work and record its cost
@@ -499,9 +480,9 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
             threading.Thread(target=self.run_spare, args=(pk,), daemon=True, name=self.thread_name).start()
 
     async def refill(self) -> None:
-        if self.resource_deferred or self._scheduler_yielded:
+        if isinstance(self._admission, GroupDeferredEvent):
             return
-        if not self.can_refill():
+        if self.algorithm is None:
             return
         if await self.admission_stopped(refresh_config=True):
             return
@@ -517,14 +498,16 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                 # Refill's measured decision owns this scheduling turn. A
                 # second sample can recover without admitting anything, making
                 # the foreground runner mistake pending work for an empty queue.
-                self.resource_deferred = await sync_to_async(self.defer, thread_sensitive=True)(
+                deferred = await sync_to_async(self.defer, thread_sensitive=True)(
                     pressure_reason=pressure,
                     requeue=self.requeue_on_pressure,
                 )
+                if deferred:
+                    await self._deferred("pressure")
             return
         if await sync_to_async(self.higher_priority)(active_task_ids):
             # Let admitted tasks finish before yielding to a higher priority group.
-            self._scheduler_yielded = True
+            await self._deferred("priority")
             return
         pending_task_ids = await sync_to_async(self.pending, thread_sensitive=True)(active_task_ids, available_slots)
         for task_id in pending_task_ids:
@@ -558,7 +541,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                 async def refill_explicit() -> None:
                     # While a task is active, admit only the remaining
                     # explicit IDs; never switch to the general queue.
-                    if next_task >= len(ids) or not self.tasks or self.resource_deferred or self._scheduler_yielded:
+                    if next_task >= len(ids) or not self.tasks or isinstance(self._admission, GroupDeferredEvent):
                         return
                     admission = await self.admission_capacity(config)
                     # Lease renewal can cancel an active task before its
@@ -577,7 +560,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                         initial=algorithm.initial,
                         minimum_free=minimum_free,
                     )
-                    if self._initial_task_admitted:
+                    if isinstance(self._admission, GroupAdmissionEvent):
                         # Startup and its first task already passed the same
                         # admission before allocating resources.
                         slots = max(1, slots)
@@ -599,7 +582,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                     initial=algorithm.initial,
                     minimum_free=self.limits(config)[1],
                 )
-                if self._initial_task_admitted:
+                if isinstance(self._admission, GroupAdmissionEvent):
                     slots = max(1, slots)
                 if first:
                     # Admission consumes quota. Count the reserved ID once,
@@ -622,7 +605,8 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
             # Pausing admission must still settle already admitted tasks;
             # this is a scheduler barrier, not a terminal-state decision.
             try:
-                await self.drain_tasks()
+                if self.tasks:
+                    await self.wait_for_tasks(drain=True)
             except BaseException as drain_error:
                 if scheduling_error is None:
                     raise

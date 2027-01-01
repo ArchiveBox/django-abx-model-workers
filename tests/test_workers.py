@@ -22,6 +22,17 @@ from django_model_workers.claims import (
     lifecycle_locks_held,
     renew_process_claim,
 )
+from django_model_workers.events import (
+    GroupAbortEvent,
+    GroupCleanupEvent,
+    GroupReleaseEvent,
+    GroupStartEvent,
+    TaskCompletedEvent,
+    TaskStartEvent,
+    WorkerCleanupEvent,
+    WorkerStartEvent,
+    WorkerStopEvent,
+)
 from django_model_workers.runner import TaskRunner
 from django_model_workers.scanner import Scanner, read_checkpoint
 from django_model_workers.scheduler import first_due_id, run_pending, wait_for_db_change
@@ -141,30 +152,35 @@ def test_completed_tasks_and_duplicate_submission():
         runner = TaskRunner()
         inspected = []
 
-        async def inspect():
+        async def inspect(event: TaskStartEvent):
             result = await asyncio.to_thread(version, "Django")
             inspected.append(result)
 
-        assert await runner.start_task("Django", inspect)
-        assert await runner.start_task("Django", inspect) is None
+        runner.bus.on(TaskStartEvent, inspect)
+        assert await runner.start_task("Django")
+        assert await runner.start_task("Django") is None
         assert await runner.wait_for_tasks()
         assert not runner.tasks
         assert inspected == [version("Django")]
+        assert await runner.bus.find(TaskCompletedEvent, task_id="Django")
+        await runner.bus.destroy()
 
     asyncio.run(measure())
 
 
 def test_wait_for_tasks_surfaces_already_failed_task(tmp_path):
-    async def inspect():
+    async def inspect(event: TaskStartEvent):
         await asyncio.to_thread((tmp_path / "inventory.json").read_text)
 
     async def measure():
         runner = TaskRunner()
-        task = await runner.start_task("inventory", inspect)
+        runner.bus.on(TaskStartEvent, inspect)
+        task = await runner.start_task("inventory")
         await asyncio.wait([task])
         with pytest.raises(FileNotFoundError):
             await runner.wait_for_tasks()
         assert not runner.tasks
+        await runner.bus.destroy()
 
     asyncio.run(measure())
 
@@ -230,12 +246,9 @@ def package_group():
         def pending(self, active, slots):
             return [name for name in self.group if name not in active and name not in files][:slots]
 
-        async def enqueue(self, key):
-            async def inspect():
-                package = await asyncio.to_thread(distribution, key)
-                files[key] = len(package.files)
-
-            await self.start_task(key, inspect)
+        async def inspect(self, event: TaskStartEvent):
+            package = await asyncio.to_thread(distribution, event.task_id)
+            files[event.task_id] = len(package.files)
 
     class Limits:
         initial = 1
@@ -257,6 +270,7 @@ def package_group():
     slots = {}
     names = ("Django", "asgiref", "sqlparse")
     runner = Packages(names, group_id="packages", admission=ResourceAdmission(), slots=slots)
+    runner.bus.on(TaskStartEvent, runner.inspect)
     runner.algorithm = Limits()
     runner.max_concurrent_tasks = runner.configuration()
     return runner, files, slots
@@ -271,16 +285,13 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
     report = tmp_path / "packages.txt"
     output = report.open("w")
 
-    async def load():
-        return runner.group
+    async def execute(event: GroupStartEvent):
+        await runner.run_batch(runner.group, runner.configuration(), explicit=explicit, first=[])
 
-    async def execute(packages):
-        await runner.run_batch(packages, runner.configuration(), explicit=explicit, first=[])
-
-    async def stop():
+    async def stop(event: WorkerStopEvent):
         output.writelines(f"{name} {files[name]}\n" for name in sorted(files))
 
-    async def close():
+    async def close(event: WorkerCleanupEvent):
         output.close()
 
     row = Package.objects.create(name="Django")
@@ -288,7 +299,7 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
     owner = Package.objects.filter(pk=row.pk, status="queued")
     published = report.with_suffix(".ready")
 
-    async def finish():
+    async def finish(event: GroupReleaseEvent):
         assert output.closed
         if takeover:
             # Lose the lease during an awaited release step. Only the new
@@ -300,11 +311,18 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
                 await sync_to_async(connections.close_all)()
             assert await asyncio.to_thread(lost.wait, 5)
 
-    async def publish():
-        published.hardlink_to(report)
+    async def publish(event: GroupReleaseEvent):
+        if not claim_lost():
+            published.hardlink_to(report)
+
+    runner.bus.on(GroupStartEvent, execute)
+    runner.bus.on(WorkerStopEvent, stop)
+    runner.bus.on(WorkerCleanupEvent, close)
+    runner.bus.on(GroupReleaseEvent, finish)
+    runner.bus.on(GroupReleaseEvent, publish)
 
     def run():
-        runner.run_group(lambda: runner.run_services(load=load, execute=execute, stop=stop, close=close, release=(finish, publish)))
+        runner.run_group()
 
     if takeover:
         with pytest.raises(RuntimeError, match="lost ownership"):
@@ -331,36 +349,35 @@ def test_package_group_releases_claim_after_errors(tmp_path, package_group, fail
     published = report.with_suffix(".ready")
     published.touch()
 
-    async def load():
+    async def load(event: WorkerStartEvent):
         if failure == "load":
-            return report.with_suffix(".in").read_text().splitlines()
-        return runner.group
+            report.with_suffix(".in").read_text().splitlines()
 
-    async def execute(packages):
+    async def execute(event: GroupStartEvent):
         if failure == "execute":
-            packages = report.with_suffix(".in").read_text().splitlines()
+            report.with_suffix(".in").read_text().splitlines()
         if failure == "abort":
-            runner.request_abort(user=True, interrupted=True)
+            await event.emit(GroupAbortEvent(group_id=runner.group_id, user_initiated=True))
         if failure == "cancel":
             runner.shutdown(signal.SIGTERM, daemon=True)
-        await runner.run_batch(packages, runner.configuration(), explicit=True, first=[])
+        await runner.run_batch(runner.group, runner.configuration(), explicit=True, first=[])
 
-    async def stop():
+    async def stop(event: WorkerStopEvent):
         output.flush()
 
-    async def close():
+    async def close(event: WorkerCleanupEvent):
         output.close()
         # A previous report already occupies the destination. Retrying
         # shutdown would flush a closed stream and mask the original error.
         published.hardlink_to(report)
 
-    async def cleanup():
+    async def cleanup(event: GroupCleanupEvent):
         report.unlink()
 
-    async def release_lock():
+    async def release_lock(event: GroupReleaseEvent):
         report.with_suffix(".lock").unlink()
 
-    async def release():
+    async def release(event: GroupReleaseEvent):
         try:
             await Package.objects.filter(pk=row.pk, retry_at=row.retry_at).aupdate(retry_at=None)
         finally:
@@ -373,12 +390,15 @@ def test_package_group_releases_claim_after_errors(tmp_path, package_group, fail
         "cancel": asyncio.CancelledError,
         "abort": KeyboardInterrupt,
     }
+    runner.bus.on(WorkerStartEvent, load)
+    runner.bus.on(GroupStartEvent, execute)
+    runner.bus.on(WorkerStopEvent, stop)
+    runner.bus.on(WorkerCleanupEvent, close)
+    runner.bus.on(GroupCleanupEvent, cleanup)
+    runner.bus.on(GroupReleaseEvent, release_lock)
+    runner.bus.on(GroupReleaseEvent, release)
     with pytest.raises(expected[failure]) as exc:
-        runner.run_group(
-            lambda: runner.run_services(
-                load=load, execute=execute, stop=stop, close=close, cleanup=(cleanup,), release=(release_lock, release)
-            )
-        )
+        runner.run_group()
     assert output.closed and not report.exists() and not slots and not runner.tasks
     row.refresh_from_db()
     assert row.retry_at is None

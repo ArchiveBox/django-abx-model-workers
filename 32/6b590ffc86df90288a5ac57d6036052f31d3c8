@@ -1,0 +1,19 @@
+django_model_workers/request_activity.py
+  s_bf5474d782511b::t_dd48e8fb25b00a 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "326b590ffc86df90288a5ac57d6036052f31d3c8",
+  "prompts": {},
+  "sessions": {
+    "s_bf5474d782511b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2ce8c-d97d-7cc1-96b2-112643706468",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}

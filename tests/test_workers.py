@@ -247,6 +247,7 @@ def package_group():
             return [name for name in self.group if name not in active and name not in files][:slots]
 
         async def inspect(self, event: TaskStartEvent):
+            assert self.algorithm.window == self.configuration()
             package = await asyncio.to_thread(distribution, event.task_id)
             files[event.task_id] = len(package.files)
 

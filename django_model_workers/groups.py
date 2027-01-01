@@ -521,6 +521,9 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         # Run the selected IDs in batches, filling available slots as tasks finish.
         algorithm = self.algorithm
         assert algorithm is not None
+        # The first reservation may admit multiple tasks before any refill.
+        # The second one already needs the configured capacity.
+        algorithm.update_limits(config)
         self._batch_event = event
         scheduling_error: BaseException | None = None
         try:

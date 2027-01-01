@@ -353,10 +353,10 @@ def test_auto_admission_grows_gradually_and_backs_off_without_canceling_work():
     assert admission.concurrency_limit(1, pressure=False, now=40) == 1
 
 
-def test_smaller_group_does_not_throttle_other_groups_on_the_same_runner():
+def test_smaller_task_set_does_not_throttle_other_task_sets_on_the_same_runner():
     admission = ResourceAdmission()
     # A real stall on the CI host must block all parallel starts. Test how
-    # two groups share the learned limit when both fit in available memory.
+    # two task sets share the learned limit when both fit in available memory.
     cost = 1024 * 1024
     available = 8 * cost
     slots = admission.slots_for_headroom(8, active=1, observed_cost=cost, available=available)

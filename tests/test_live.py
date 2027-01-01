@@ -41,7 +41,7 @@ def test_queue_status_and_task_lease():
 def test_resource_usage_for_running_process(tmp_path):
     async def serve():
         # Use a real child process and a private ephemeral listener. The worker
-        # owns this process, so its resident memory belongs in this group's sample.
+        # owns this process, so its resident memory belongs in this task set's sample.
         server = await asyncio.create_subprocess_exec(
             sys.executable,
             "-u",
@@ -53,7 +53,7 @@ def test_resource_usage_for_running_process(tmp_path):
             cwd=tmp_path,
             stdout=asyncio.subprocess.PIPE,
         )
-        group_id = uuid4().hex
+        task_set_id = uuid4().hex
         task_id = str(server.pid)
         ready = Event()
         samples = {}
@@ -72,20 +72,22 @@ def test_resource_usage_for_running_process(tmp_path):
             assert line.startswith("Serving HTTP on 127.0.0.1 port ")
             port = int(line.split(" port ")[1].split()[0])
             started = timezone.now()
-            status.record(worker_id=str(server.pid), group_id=group_id, hostname=socket.gethostname(), task_id=task_id, started_at=started)
+            status.record(
+                worker_id=str(server.pid), task_set_id=task_set_id, hostname=socket.gethostname(), task_id=task_id, started_at=started
+            )
             assert status.started_at[task_id] == started
             assert status.worker_ids == {str(server.pid)}
             assert status.task_state(task_id, started=True, retry_at=None, now=timezone.now()) == "running"
-            assert status.group_state(group_id, paused=False) == "running"
-            assert status.group_state(group_id, paused=True) == "paused"
-            sample_task = asyncio.create_task(sampler(group_id, {server.pid: server}, {"port": port}))
+            assert status.task_set_state(task_set_id, paused=False) == "running"
+            assert status.task_set_state(task_set_id, paused=True) == "paused"
+            sample_task = asyncio.create_task(sampler(task_set_id, {server.pid: server}, {"port": port}))
             assert await asyncio.to_thread(ready.wait, 10)
-            sample = samples[group_id]
+            sample = samples[task_set_id]
             assert sample["limits"] == {"port": port}
             assert sample["ram_bytes"] > 0
             assert sample["cpu_percent"] >= 0
-            assert sampler.read(group_id, now=timezone.now(), remote=samples) == sample
-            assert sampler.read(group_id, now=timezone.now() + timedelta(seconds=21), remote=samples) is None
+            assert sampler.read(task_set_id, now=timezone.now(), remote=samples) == sample
+            assert sampler.read(task_set_id, now=timezone.now() + timedelta(seconds=21), remote=samples) is None
         finally:
             if sample_task:
                 sample_task.cancel()
@@ -94,7 +96,7 @@ def test_resource_usage_for_running_process(tmp_path):
             if server.returncode is None:
                 server.terminate()
             await server.wait()
-            cache.delete(f"live:{group_id}")
-        assert group_id not in samples
+            cache.delete(f"live:{task_set_id}")
+        assert task_set_id not in samples
 
     asyncio.run(serve())

@@ -199,7 +199,7 @@ class ResourceAdmission:
     data_dir = Path.cwd()
     low_disk_threshold_gb = 1.0
     logger = logging.getLogger(__name__)
-    deferred_message = "Admission deferred for group %s: %s (active=%s slots=0 adaptive=%s)"
+    deferred_message = "Admission deferred for task set %s: %s (active=%s slots=0 adaptive=%s)"
     decision_message = "Task admission decision: configured=%s adaptive=%s active=%s slots=%s observed_cost=%s available=%s active_memory=%s parallel_available=%s pressure=%s"
     perf_trace_env = "PERF_TRACE"
     task_label = "task"
@@ -244,7 +244,7 @@ class ResourceAdmission:
 
     def defer(
         self,
-        group,
+        task_set,
         children,
         *,
         runnable,
@@ -256,13 +256,13 @@ class ResourceAdmission:
         requeue=True,
         pressure_reason=None,
         logger=logging.getLogger(__name__),
-        message="Admission deferred for group %s: %s",
+        message="Admission deferred for task set %s: %s",
     ) -> bool:
         from datetime import timedelta
 
         from django.utils import timezone
 
-        if group.status not in (group.StatusChoices.QUEUED, group.StatusChoices.STARTED):
+        if task_set.status not in (task_set.StatusChoices.QUEUED, task_set.StatusChoices.STARTED):
             return False
         reason = pressure_reason
         if reason is None:
@@ -284,17 +284,17 @@ class ResourceAdmission:
             return False
         logger.warning(
             message,
-            group.id,
+            task_set.id,
             f"{reason}; {io_stall}" if io_stall else reason,
         )
         if not requeue:
-            # The foreground runner still owns this group. Moving its due work
+            # The foreground runner still owns this task set. Moving its due work
             # into the future can make the queue look empty as soon as pressure clears.
             return True
         now = timezone.now()
         retry_at = now + timedelta(seconds=RESOURCE_RECHECK_SECONDS)
         # Conditional short updates cannot resurrect a concurrent pause/cancel.
-        type(group).objects.filter(id=group.id, status__in=[group.StatusChoices.QUEUED, group.StatusChoices.STARTED]).update(
+        type(task_set).objects.filter(id=task_set.id, status__in=[task_set.StatusChoices.QUEUED, task_set.StatusChoices.STARTED]).update(
             retry_at=retry_at,
             modified_at=now,
         )
@@ -464,7 +464,7 @@ class ResourceAdmission:
         active: int,
         observed_cost: int | None,
         *,
-        group_id: str | None = None,
+        task_set_id: str | None = None,
         minimum_free: int = 0,
         active_memory: int | None = None,
         initial: int = 1,
@@ -473,7 +473,7 @@ class ResourceAdmission:
             configured,
             active,
             observed_cost,
-            group_id=group_id,
+            task_set_id=task_set_id,
             minimum_free=minimum_free,
             active_memory=active_memory,
             initial=initial,
@@ -486,7 +486,7 @@ class ResourceAdmission:
         active: int,
         observed_cost: int | None,
         *,
-        group_id: str | None = None,
+        task_set_id: str | None = None,
         minimum_free: int = 0,
         active_memory: int | None = None,
         initial: int = 1,
@@ -508,7 +508,7 @@ class ResourceAdmission:
             io_stall = self.io_stall_diagnostic if "io stalls" in reason.split(", ") else ""
             self.logger.warning(
                 self.deferred_message,
-                group_id,
+                task_set_id,
                 f"{reason}; {io_stall}" if io_stall else reason,
                 active,
                 self._concurrency,
@@ -559,12 +559,12 @@ class ResourceAdmission:
         partial: bool = False,
         initial: int = 1,
     ) -> tuple[int, int]:
-        # Apply the shared concurrency limit to the slots that fit this group.
+        # Apply the shared concurrency limit to the slots that fit this task set.
         # Only grow into slots that fit. While tasks are running, their
         # measured growth can also invalidate a previously learned limit.
         # Otherwise one release of RAM can start several process trees at once.
         capacity = min(configured, active + slots)
-        # Concurrent groups share this estimate. A smaller group's configured
+        # Concurrent task sets share this estimate. A smaller task set's configured
         # ceiling limits its own slots, but says nothing about host capacity.
         if active and capacity < configured:
             self._concurrency = min(self._concurrency, capacity)
@@ -652,7 +652,7 @@ class ResourceAdmission:
 
         available = host_gap + host_swap_free
         # Linux can exclude clean ZFS data from MemAvailable even during a
-        # group. Count only the reclaimable shortfall after checking the real
+        # task set. Count only the reclaimable shortfall after checking the real
         # RAM reserve and before applying every cgroup limit below.
         if available < required_memory and sys.platform.startswith("linux"):
             try:
@@ -685,7 +685,7 @@ class ResourceAdmission:
 
     def sample_process_tree_memory(self) -> ProcessTreeMemorySample | None:
         # Measure RAM and swap attributable to this runner and its children.
-        # Concurrent group threads share the same process tree. Walk its page
+        # Concurrent task set threads share the same process tree. Walk its page
         # tables once for overlapping requests. A caller arriving after the
         # walk always needs a fresh measurement, even on an immediate refill.
         requested = time.monotonic()

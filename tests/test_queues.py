@@ -8,7 +8,7 @@ from inventory.models import Package, PackageFile, run_next
 
 from django_model_workers import RETRY_AT_MAX
 from django_model_workers.claims import lifecycle_lock
-from django_model_workers.queues import GroupQueue, QueuePolicy, reconcile_group, recover_groups, recover_tasks
+from django_model_workers.queues import QueuePolicy, TaskSetQueue, reconcile_task_set, recover_task_sets, recover_tasks
 from django_model_workers.scheduler import ModelQueue, Periodic, Scheduler, dispatch
 
 pytestmark = pytest.mark.django_db
@@ -26,7 +26,7 @@ def files(package, when):
     )
 
 
-def test_new_group_precedes_older_jobs_and_keeps_file_order(policy):
+def test_new_task_set_precedes_older_jobs_and_keeps_file_order(policy):
     now = timezone.now()
     old = now - timedelta(minutes=5)
     package = Package.objects.create(name="Django", retry_at=old)
@@ -45,32 +45,32 @@ def test_new_group_precedes_older_jobs_and_keeps_file_order(policy):
     assert not policy.deferred
 
 
-def test_shared_queue_skips_owned_groups_and_does_not_preempt(policy):
+def test_shared_queue_skips_owned_task_sets_and_does_not_preempt(policy):
     now = timezone.now()
     old = now - timedelta(minutes=1)
     owned = Package.objects.create(name="Django", status="started", retry_at=now)
     files(owned, now)
-    group = Package.objects.create(name="psutil", status="started", retry_at=old)
-    first, *_ = files(group, old)
+    task_set = Package.objects.create(name="psutil", status="started", retry_at=old)
+    first, *_ = files(task_set, old)
     # A new submission on a peer must not displace local work.
     Package.objects.create(name="asgiref", retry_at=now)
-    assert policy.higher_priority(str(group.pk), [])
+    assert policy.higher_priority(str(task_set.pk), [])
     policy.shared = lambda: True
     policy.owned = lambda: Package.objects.filter(pk=owned.pk)
-    assert not policy.higher_priority(str(group.pk), [])
+    assert not policy.higher_priority(str(task_set.pk), [])
     assert policy.next_task(policy.active(), scoped=True) == first.pk
-    assert policy.select(Package.objects.filter(status="started"), newest_first=True) == group.pk
+    assert policy.select(Package.objects.filter(status="started"), newest_first=True) == task_set.pk
     assert owned.entries.filter(retry_at=now).count() == 3
 
 
 @pytest.fixture
 def queue(policy):
     tasks = ModelQueue(PackageFile, PackageFile.claim_processing_lock, select=policy.select)
-    groups = ModelQueue(Package, Package.claim_processing_lock, select=policy.select)
-    return GroupQueue(groups=groups, tasks=tasks, maintenance=tasks, policy=policy, cleanup=())
+    task_sets = ModelQueue(Package, Package.claim_processing_lock, select=policy.select)
+    return TaskSetQueue(task_sets=task_sets, tasks=tasks, maintenance=tasks, policy=policy, cleanup=())
 
 
-def test_group_queue_claims_one_due_row_per_pass(queue, policy):
+def test_task_set_queue_claims_one_due_row_per_pass(queue, policy):
     package = Package.objects.create(name="Django")
     first, second, _ = files(package, timezone.now())
     assert queue.run_due()
@@ -82,55 +82,55 @@ def test_group_queue_claims_one_due_row_per_pass(queue, policy):
 def test_recovery_preserves_new_lease_and_schedules_delayed_children(policy):
     now = timezone.now()
     future = now + timedelta(minutes=30)
-    group = Package.objects.create(name="Django", status="started")
+    task_set = Package.objects.create(name="Django", status="started")
     delayed = Package.objects.create(name="psutil", status="started")
     finished = Package.objects.create(name="asgiref", status="started")
-    files(group, future)
+    files(task_set, future)
     files(delayed, future)
-    group.entries.update(status="started")
+    task_set.entries.update(status="started")
     tasks = PackageFile.objects.all()
-    groups = Package.objects.all()
-    renewed = group.entries.first()
+    task_sets = Package.objects.all()
+    renewed = task_set.entries.first()
     eligible = Q(package__status__in=states)
     # Only the children without a live owner should restart.
-    interrupted = group.entries.exclude(pk=renewed.pk)
-    assert recover_tasks(groups, tasks, interrupted, relation="package_id", eligible=eligible, now=now) == 2
+    interrupted = task_set.entries.exclude(pk=renewed.pk)
+    assert recover_tasks(task_sets, tasks, interrupted, relation="package_id", eligible=eligible, now=now) == 2
     active = tasks.filter(package=OuterRef("pk"), status__in=states)
     due = active.filter(retry_at__lte=now)
-    assert recover_groups(groups.filter(status="started"), active, due, now=now) == (1, 1, 1)
+    assert recover_task_sets(task_sets.filter(status="started"), active, due, now=now) == (1, 1, 1)
     renewed.refresh_from_db()
     assert renewed.status == "started" and renewed.retry_at == future
-    assert groups.get(pk=group.pk).retry_at == now
-    assert groups.get(pk=delayed.pk).retry_at == future
-    assert groups.get(pk=finished.pk).retry_at == now
-    assert not groups.exclude(status="queued").exists()
+    assert task_sets.get(pk=task_set.pk).retry_at == now
+    assert task_sets.get(pk=delayed.pk).retry_at == future
+    assert task_sets.get(pk=finished.pk).retry_at == now
+    assert not task_sets.exclude(status="queued").exists()
 
 
 def test_reconcile_repairs_missing_deadlines(policy):
-    group = Package.objects.create(name="Django", status="started")
-    files(group, None)
+    task_set = Package.objects.create(name="Django", status="started")
+    files(task_set, None)
     now = timezone.now()
-    assert reconcile_group(
-        group,
-        group.entries.all(),
+    assert reconcile_task_set(
+        task_set,
+        task_set.entries.all(),
         runnable=states,
         open_states=states,
         lock_seconds=60,
-        finished=lambda: not group.entries.exists(),
-        finish=group.pause,
+        finished=lambda: not task_set.entries.exists(),
+        finish=task_set.pause,
     )
-    assert group.entries.filter(retry_at__gte=now).count() == 3
+    assert task_set.entries.filter(retry_at__gte=now).count() == 3
     assert policy.active().count() == 3
 
 
 def test_started_task_resumes_before_older_queued_work(queue, policy):
     now = timezone.now()
     lease = now + timedelta(minutes=5)
-    group = Package.objects.create(name="Django", status="started", retry_at=lease)
+    task_set = Package.objects.create(name="Django", status="started", retry_at=lease)
     backlog = Package.objects.create(name="psutil", status="started", retry_at=lease)
     old = now - timedelta(hours=1)
     files(backlog, old)
-    interrupted, *_ = files(group, now)
+    interrupted, *_ = files(task_set, now)
     assert interrupted.update_and_requeue(status="started")
     assert not policy.higher_priority(str(backlog.pk), [])
     assert queue.run_due()
@@ -139,7 +139,7 @@ def test_started_task_resumes_before_older_queued_work(queue, policy):
     assert backlog.entries.filter(retry_at=old).count() == 3
 
 
-def test_recovery_wakes_queued_parent_and_leaves_paused_group_in_control(policy):
+def test_recovery_wakes_queued_parent_and_leaves_paused_task_set_in_control(policy):
     now = timezone.now()
     future = now + timedelta(minutes=30)
     queued = Package.objects.create(name="Django", retry_at=future)
@@ -150,10 +150,10 @@ def test_recovery_wakes_queued_parent_and_leaves_paused_group_in_control(policy)
     tasks = PackageFile.objects.all()
     tasks.update(status="started")
     interrupted = tasks.filter(status="started")
-    groups = Package.objects.all()
+    task_sets = Package.objects.all()
     eligible = Q(package__status__in=states)
-    assert recover_tasks(groups, tasks, interrupted, relation="package_id", eligible=eligible, now=now) == 6
-    assert recover_tasks(groups, tasks, interrupted, relation="package_id", eligible=eligible, now=now) == 0
+    assert recover_tasks(task_sets, tasks, interrupted, relation="package_id", eligible=eligible, now=now) == 6
+    assert recover_tasks(task_sets, tasks, interrupted, relation="package_id", eligible=eligible, now=now) == 0
     queued.refresh_from_db()
     paused.refresh_from_db()
     assert queued.retry_at == now

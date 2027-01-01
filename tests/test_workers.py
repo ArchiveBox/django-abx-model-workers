@@ -23,11 +23,11 @@ from django_model_workers.claims import (
     renew_process_claim,
 )
 from django_model_workers.events import (
-    GroupAbortEvent,
-    GroupCleanupEvent,
-    GroupReleaseEvent,
-    GroupStartEvent,
     TaskCompletedEvent,
+    TaskSetAbortEvent,
+    TaskSetCleanupEvent,
+    TaskSetReleaseEvent,
+    TaskSetStartEvent,
     TaskStartEvent,
     WorkerCleanupEvent,
     WorkerStartEvent,
@@ -229,11 +229,11 @@ def test_ordered_queues_process_installed_packages(tmp_path):
 
 
 @pytest.fixture
-def package_group():
-    from django_model_workers.groups import GroupRunner
+def package_task_set():
     from django_model_workers.resource_admission import ResourceAdmission
+    from django_model_workers.task_sets import TaskSetRunner
 
-    class Packages(GroupRunner[tuple[str, ...], str, int]):
+    class Packages(TaskSetRunner[tuple[str, ...], str, int]):
         def limits(self, config):
             return config, 0, 0
 
@@ -244,7 +244,7 @@ def package_group():
             return self.admission.resource_pressure() is not None
 
         def pending(self, active, slots):
-            return [name for name in self.group if name not in active and name not in files][:slots]
+            return [name for name in self.task_set if name not in active and name not in files][:slots]
 
         async def inspect(self, event: TaskStartEvent):
             assert self.algorithm.window == self.configuration()
@@ -270,7 +270,7 @@ def package_group():
     files = {}
     slots = {}
     names = ("Django", "asgiref", "sqlparse")
-    runner = Packages(names, group_id="packages", admission=ResourceAdmission(), slots=slots)
+    runner = Packages(names, task_set_id="packages", admission=ResourceAdmission(), slots=slots)
     runner.bus.on(TaskStartEvent, runner.inspect)
     runner.algorithm = Limits()
     runner.max_concurrent_tasks = runner.configuration()
@@ -280,14 +280,14 @@ def package_group():
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("takeover", [False, True])
-def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeover, package_group):
-    runner, files, slots = package_group
-    names = runner.group
+def test_package_task_set_records_files_and_closes_report(tmp_path, explicit, takeover, package_task_set):
+    runner, files, slots = package_task_set
+    names = runner.task_set
     report = tmp_path / "packages.txt"
     output = report.open("w")
 
-    async def execute(event: GroupStartEvent):
-        await runner.run_batch(event, runner.group, runner.configuration(), explicit=explicit, first=[])
+    async def execute(event: TaskSetStartEvent):
+        await runner.run_batch(event, runner.task_set, runner.configuration(), explicit=explicit, first=[])
         for event_type in (TaskStartEvent, TaskCompletedEvent):
             records = await runner.bus.filter(event_type, child_of=event, past=True, future=False)
             assert sorted(item.task_id for item in records) == sorted(names)
@@ -303,7 +303,7 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
     owner = Package.objects.filter(pk=row.pk, status="queued")
     published = report.with_suffix(".ready")
 
-    async def finish(event: GroupReleaseEvent):
+    async def finish(event: TaskSetReleaseEvent):
         assert output.closed
         if takeover:
             # Lose the lease during an awaited release step. Only the new
@@ -315,18 +315,18 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
                 await sync_to_async(connections.close_all)()
             assert await asyncio.to_thread(lost.wait, 5)
 
-    async def publish(event: GroupReleaseEvent):
+    async def publish(event: TaskSetReleaseEvent):
         if not claim_lost():
             published.hardlink_to(report)
 
-    runner.bus.on(GroupStartEvent, execute)
+    runner.bus.on(TaskSetStartEvent, execute)
     runner.bus.on(WorkerStopEvent, stop)
     runner.bus.on(WorkerCleanupEvent, close)
-    runner.bus.on(GroupReleaseEvent, finish)
-    runner.bus.on(GroupReleaseEvent, publish)
+    runner.bus.on(TaskSetReleaseEvent, finish)
+    runner.bus.on(TaskSetReleaseEvent, publish)
 
     def run():
-        runner.run_group()
+        runner.run_task_set()
 
     if takeover:
         with pytest.raises(RuntimeError, match="lost ownership"):
@@ -342,10 +342,10 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("failure", ["load", "execute", "close", "cancel", "abort"])
-def test_package_group_releases_claim_after_errors(tmp_path, package_group, failure):
+def test_package_task_set_releases_claim_after_errors(tmp_path, package_task_set, failure):
     import signal
 
-    runner, _, slots = package_group
+    runner, _, slots = package_task_set
     row = Package.objects.create(name="Django")
     assert row.claim_processing_lock(lock_seconds=30, refresh=True)
     report = tmp_path / "packages.txt"
@@ -357,14 +357,14 @@ def test_package_group_releases_claim_after_errors(tmp_path, package_group, fail
         if failure == "load":
             report.with_suffix(".in").read_text().splitlines()
 
-    async def execute(event: GroupStartEvent):
+    async def execute(event: TaskSetStartEvent):
         if failure == "execute":
             report.with_suffix(".in").read_text().splitlines()
         if failure == "abort":
-            await event.emit(GroupAbortEvent(group_id=runner.group_id, user_initiated=True))
+            await event.emit(TaskSetAbortEvent(task_set_id=runner.task_set_id, user_initiated=True))
         if failure == "cancel":
             runner.shutdown(signal.SIGTERM, daemon=True)
-        await runner.run_batch(event, runner.group, runner.configuration(), explicit=True, first=[])
+        await runner.run_batch(event, runner.task_set, runner.configuration(), explicit=True, first=[])
 
     async def stop(event: WorkerStopEvent):
         output.flush()
@@ -375,13 +375,13 @@ def test_package_group_releases_claim_after_errors(tmp_path, package_group, fail
         # shutdown would flush a closed stream and mask the original error.
         published.hardlink_to(report)
 
-    async def cleanup(event: GroupCleanupEvent):
+    async def cleanup(event: TaskSetCleanupEvent):
         report.unlink()
 
-    async def release_lock(event: GroupReleaseEvent):
+    async def release_lock(event: TaskSetReleaseEvent):
         report.with_suffix(".lock").unlink()
 
-    async def release(event: GroupReleaseEvent):
+    async def release(event: TaskSetReleaseEvent):
         try:
             await Package.objects.filter(pk=row.pk, retry_at=row.retry_at).aupdate(retry_at=None)
         finally:
@@ -395,14 +395,14 @@ def test_package_group_releases_claim_after_errors(tmp_path, package_group, fail
         "abort": KeyboardInterrupt,
     }
     runner.bus.on(WorkerStartEvent, load)
-    runner.bus.on(GroupStartEvent, execute)
+    runner.bus.on(TaskSetStartEvent, execute)
     runner.bus.on(WorkerStopEvent, stop)
     runner.bus.on(WorkerCleanupEvent, close)
-    runner.bus.on(GroupCleanupEvent, cleanup)
-    runner.bus.on(GroupReleaseEvent, release_lock)
-    runner.bus.on(GroupReleaseEvent, release)
+    runner.bus.on(TaskSetCleanupEvent, cleanup)
+    runner.bus.on(TaskSetReleaseEvent, release_lock)
+    runner.bus.on(TaskSetReleaseEvent, release)
     with pytest.raises(expected[failure]) as exc:
-        runner.run_group()
+        runner.run_task_set()
     assert output.closed and not report.exists() and not slots and not runner.tasks
     row.refresh_from_db()
     assert row.retry_at is None

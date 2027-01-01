@@ -75,13 +75,13 @@ class WorkerStatus:
     """Accumulate task and worker status from a single pass over running processes."""
 
     worker_ids: set[str] = field(default_factory=set)
-    group_hosts: dict[str, str] = field(default_factory=dict)
+    task_set_hosts: dict[str, str] = field(default_factory=dict)
     task_ids: set[str] = field(default_factory=set)
     started_at: dict[str, datetime] = field(default_factory=dict)
 
-    def record(self, *, worker_id: str, group_id: str, hostname: str, task_id: str | None, started_at: datetime | None) -> None:
+    def record(self, *, worker_id: str, task_set_id: str, hostname: str, task_id: str | None, started_at: datetime | None) -> None:
         self.worker_ids.add(worker_id)
-        self.group_hosts[group_id] = hostname
+        self.task_set_hosts[task_set_id] = hostname
         if task_id:
             self.task_ids.add(task_id)
             if started_at:
@@ -99,10 +99,10 @@ class WorkerStatus:
             return "interrupted"
         return "waiting"
 
-    def group_state(self, group_id: str, *, paused: bool) -> Literal["running", "paused", "waiting"]:
+    def task_set_state(self, task_set_id: str, *, paused: bool) -> Literal["running", "paused", "waiting"]:
         if paused:
             return "paused"
-        return "running" if group_id in self.group_hosts else "waiting"
+        return "running" if task_set_id in self.task_set_hosts else "waiting"
 
 
 class ResourceSample(TypedDict):
@@ -139,8 +139,8 @@ class ResourceUsage:
     logger: logging.Logger = logging.getLogger(__name__)
     error_message: str = "Could not sample resource usage"
 
-    async def __call__(self, group_id: str, processes: Mapping[Any, Subprocess], config: Config) -> None:
-        key = f"{self.prefix}:{group_id}"
+    async def __call__(self, task_set_id: str, processes: Mapping[Any, Subprocess], config: Config) -> None:
+        key = f"{self.prefix}:{task_set_id}"
         first_sample = True
         try:
             # Limits are resolved on the executing machine. The web server
@@ -149,7 +149,7 @@ class ResourceUsage:
             async for sample in sample_usage(processes, self.cpu_capacity):
                 if sample is not None:
                     sample["limits"] = limits
-                    self.samples[group_id] = cast(ResourceSample, sample)
+                    self.samples[task_set_id] = cast(ResourceSample, sample)
                     if first_sample:
                         # A short job can finish before its first periodic heartbeat.
                         if self.ready is not None and (self.shared is None or self.shared()):
@@ -157,12 +157,12 @@ class ResourceUsage:
                         first_sample = False
                     await asyncio.to_thread(caches[self.cache].set, key, sample, timeout=10)
                 else:
-                    self.samples.pop(group_id, None)
+                    self.samples.pop(task_set_id, None)
         except Exception:
             self.logger.exception(self.error_message)
         finally:
-            self.samples.pop(group_id, None)
+            self.samples.pop(task_set_id, None)
 
-    def read(self, group_id: str, *, now: datetime, remote: Mapping[str, ResourceSample] | None = None) -> ResourceSample | None:
-        sample = caches[self.cache].get(f"{self.prefix}:{group_id}") or (remote or {}).get(group_id)
+    def read(self, task_set_id: str, *, now: datetime, remote: Mapping[str, ResourceSample] | None = None) -> ResourceSample | None:
+        sample = caches[self.cache].get(f"{self.prefix}:{task_set_id}") or (remote or {}).get(task_set_id)
         return sample if sample and abs(now.timestamp() - sample["sampled_at"]) < 20 else None

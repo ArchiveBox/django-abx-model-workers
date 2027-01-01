@@ -124,7 +124,7 @@ class JobQueue:
         if live:
             active = active.exclude(status=pending, worker_type__in=self.worker_types())
         else:
-            # One request per group can mean thousands of pending rows.
+            # One request per task set can mean thousands of pending rows.
             # Only launched, resumed or batched jobs need an individual lookup.
             untouched = Q(status=pending) & ~Q(worker_type__in=(*self.worker_types(scanned=True), *leased)) & ~self.resuming
             for item in active.filter(untouched).values("worker_type").annotate(total=Count("pk")):

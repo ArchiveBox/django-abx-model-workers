@@ -6,7 +6,7 @@ from typing import Protocol
 from abxbus import BaseEvent, EventBus
 from abxbus.event_handler import EventHandlerAbortedError, EventHandlerCancelledError
 
-from .events import GroupAbortEvent, GroupAdmissionEvent, GroupDeferredEvent, TaskCompletedEvent, TaskStartEvent, TaskStopEvent
+from .events import TaskCompletedEvent, TaskSetAbortEvent, TaskSetAdmissionEvent, TaskSetDeferredEvent, TaskStartEvent, TaskStopEvent
 from .resource_admission import RESOURCE_RECHECK_SECONDS, ProcessTreeMemorySample, ResourceAdmission
 
 
@@ -33,8 +33,8 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         self.bus.on(TaskStopEvent, self.on_TaskStopEvent)
         self._batch_event: BaseEvent | None = None
         self._wake = asyncio.Event()
-        self._abort: GroupAbortEvent | None = None
-        self._admission: GroupAdmissionEvent | GroupDeferredEvent | None = None
+        self._abort: TaskSetAbortEvent | None = None
+        self._admission: TaskSetAdmissionEvent | TaskSetDeferredEvent | None = None
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self._stops: dict[str, TaskStopEvent] = {}
         self.max_concurrent_tasks = 1
@@ -48,7 +48,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
 
     @property
     def resource_deferred(self) -> bool:
-        return isinstance(self._admission, GroupDeferredEvent) and self._admission.reason == "pressure"
+        return isinstance(self._admission, TaskSetDeferredEvent) and self._admission.reason == "pressure"
 
     def stopped(self, task_id: str) -> bool:
         return task_id in self._stops
@@ -109,7 +109,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
 
     async def _execute(self, event: TaskStartEvent) -> None:
         # bus.emit creates a root even inside a handler. The batch must own
-        # its tasks so observers can attribute failures to the right group.
+        # its tasks so observers can attribute failures to the right task set.
         sender = self._batch_event or self.bus
         failure = None
         try:
@@ -222,7 +222,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
             tracked = len(task_ids)
             if self.algorithm:
                 tracked = max(1, self.algorithm.active(tracked))
-            # The process tree also includes children of concurrent groups.
+            # The process tree also includes children of concurrent task sets.
             total = tracked + self.other_slots()
             peak = growth // max(1, total)
             if peak > self._memory_peak_cost:

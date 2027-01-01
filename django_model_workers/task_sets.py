@@ -1,4 +1,4 @@
-"""Run a group of related jobs under a shared resource budget."""
+"""Run a task set of related jobs under a shared resource budget."""
 
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ from django.utils import timezone
 from . import ACTIVE_STATE_LEASE_SECONDS
 from .claims import claim_lost
 from .events import (
-    GroupAbortEvent,
-    GroupAdmissionEvent,
-    GroupCleanupEvent,
-    GroupDeferredEvent,
-    GroupReleaseEvent,
-    GroupStartEvent,
+    TaskSetAbortEvent,
+    TaskSetAdmissionEvent,
+    TaskSetCleanupEvent,
+    TaskSetDeferredEvent,
+    TaskSetReleaseEvent,
+    TaskSetStartEvent,
     TaskStopEvent,
     WorkerCleanupEvent,
     WorkerFlushEvent,
@@ -77,23 +77,29 @@ class TaskLimits(TaskPolicy, Protocol):
     ) -> Iterable[K]: ...
 
 
-class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunner[Policy], ABC):
+class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunner[Policy], ABC):
     """Create one runner for a parent and its jobs. Your subclass supplies settings with `configuration()` and
     `limits()`, picks job IDs with `pending()`, and starts them with `enqueue()`. The runner tracks active IDs and
     releases its share of the available slots on exit. Implement `defer()` to decide when busy workers should retry.
     """
 
     def __init__(
-        self, group: Group, *, group_id: str, admission: ResourceAdmission, slots: dict[str, int] | None = None, bus: EventBus | None = None
+        self,
+        task_set: TaskSet,
+        *,
+        task_set_id: str,
+        admission: ResourceAdmission,
+        slots: dict[str, int] | None = None,
+        bus: EventBus | None = None,
     ):
         super().__init__(admission, bus=bus)
-        self.group = group
-        self.group_id = group_id
+        self.task_set = task_set
+        self.task_set_id = task_set_id
         self.slots = slots
-        self._next_group_check = 0.0
+        self._next_task_set_check = 0.0
         self.claimed: tuple[str, str, datetime] | None = None
         self._worker: WorkerStartEvent | WorkerStopEvent | None = None
-        self.bus.on(GroupAbortEvent, self.on_GroupAbortEvent)
+        self.bus.on(TaskSetAbortEvent, self.on_TaskSetAbortEvent)
         self._last_lease_heartbeat_at = 0.0
         self._run_task: asyncio.Task | None = None
         self._cancel_watcher: asyncio.Task | None = None
@@ -127,7 +133,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         return False
 
     def other_slots(self) -> int:
-        return sum(n for key, n in self.slots.copy().items() if key != self.group_id) if self.slots is not None else 0
+        return sum(n for key, n in self.slots.copy().items() if key != self.task_set_id) if self.slots is not None else 0
 
     @classmethod
     def start(
@@ -147,7 +153,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                 with operation():
                     check_shutdown()
                     runner = create()
-                    runner.run_group()
+                    runner.run_task_set()
                 if runner.resource_deferred and retry_deferred:
                     time.sleep(RESOURCE_RECHECK_SECONDS)
             finally:
@@ -155,17 +161,17 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
 
         run_in_thread(execute, name=name)
 
-    def run_group(self) -> None:
+    def run_task_set(self) -> None:
         if self.slots is not None:
-            self.slots[self.group_id] = 1
+            self.slots[self.task_set_id] = 1
         try:
             asyncio.run(self.run())
         finally:
             if self.slots is not None:
-                self.slots.pop(self.group_id, None)
+                self.slots.pop(self.task_set_id, None)
 
     async def run(self) -> None:
-        """Run one group. Only the outer owner may wait for idle and destroy the bus."""
+        """Run one task set. Only the outer owner may wait for idle and destroy the bus."""
         failures: list[BaseException] = []
         admitted = False
         self._run_task = asyncio.current_task()
@@ -183,32 +189,32 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         try:
             if await self.wait_for_resource_admission(claimed=self.claimed):
                 admitted = True
-                self._admission = GroupAdmissionEvent(group_id=self.group_id)
+                self._admission = TaskSetAdmissionEvent(task_set_id=self.task_set_id)
                 await deliver(self._admission)
                 if not await self.cancelled():
-                    self._worker = WorkerStartEvent(group_id=self.group_id)
+                    self._worker = WorkerStartEvent(task_set_id=self.task_set_id)
                     await deliver(self._worker)
                     self._observed_task_cost = self.admission.observed_task_cost
                     if not await self.cancelled():
-                        await deliver(GroupStartEvent(group_id=self.group_id))
+                        await deliver(TaskSetStartEvent(task_set_id=self.task_set_id))
         except BaseException as error:
             failures.append(error)
         finally:
             # A signal during admission can be pending until the next suspension.
             # Receive it before attempting any of the independent cleanup writes.
             task, self._run_task = self._run_task, None
-            self._worker = WorkerStopEvent(group_id=self.group_id)
+            self._worker = WorkerStopEvent(task_set_id=self.task_set_id)
             if task and task.cancelling():
                 await finish(asyncio.sleep(0))
             await finish(deliver(self._worker))
             await finish(self.stop_tasks())
             if admitted:
                 await finish(self.bus.wait_until_idle(timeout=1 if self.execution_interrupted() else 30))
-                await finish(deliver(WorkerFlushEvent(group_id=self.group_id)))
-            await finish(deliver(WorkerCleanupEvent(group_id=self.group_id)))
-            await finish(deliver(GroupCleanupEvent(group_id=self.group_id)))
+                await finish(deliver(WorkerFlushEvent(task_set_id=self.task_set_id)))
+            await finish(deliver(WorkerCleanupEvent(task_set_id=self.task_set_id)))
+            await finish(deliver(TaskSetCleanupEvent(task_set_id=self.task_set_id)))
             if admitted and not claim_lost():
-                await finish(deliver(GroupReleaseEvent(group_id=self.group_id)))
+                await finish(deliver(TaskSetReleaseEvent(task_set_id=self.task_set_id)))
             await finish(self.bus.destroy(clear=False))
         if self.user_aborted:
             failures.insert(0, KeyboardInterrupt())
@@ -237,12 +243,12 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
     def request_abort(self, *, user: bool = False, error: str = "") -> None:
         # A second signal may arrive before the event loop gets another turn.
         # Record that exact event synchronously so a forced exit sees the choice.
-        event = GroupAbortEvent(group_id=self.group_id, user_initiated=user, error=error)
+        event = TaskSetAbortEvent(task_set_id=self.task_set_id, user_initiated=user, error=error)
         self._abort = event
         self.bus.emit(event)
 
-    async def on_GroupAbortEvent(self, event: GroupAbortEvent) -> None:
-        if event.group_id != self.group_id:
+    async def on_TaskSetAbortEvent(self, event: TaskSetAbortEvent) -> None:
+        if event.task_set_id != self.task_set_id:
             return
         if self._abort is None or event.user_initiated or (event.error and not self.user_aborted):
             self._abort = event
@@ -304,7 +310,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
             if self._abort is not None:
                 return False
             # Check the parent first. A deletion committed between reads
-            # must stop child writers before shutting down the whole group.
+            # must stop child writers before shutting down the whole task set.
             cancelled = await self.cancelled()
             await self.stop_requested_tasks()
             if self._abort is not None:
@@ -321,16 +327,16 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                         self.logger.exception(error_message)
 
     async def _deferred(self, reason: Literal["pressure", "priority"]) -> None:
-        self._admission = GroupDeferredEvent(group_id=self.group_id, reason=reason)
+        self._admission = TaskSetDeferredEvent(task_set_id=self.task_set_id, reason=reason)
         await self.bus.emit(self._admission).now()
         await self._admission.event_results_list()
 
     async def admit_task(self) -> bool:
         # Return whether another job may start given the current resource limits and stop requests.
-        if isinstance(self._admission, GroupDeferredEvent):
+        if isinstance(self._admission, TaskSetDeferredEvent):
             return False
         # Some tasks still hold a lease after releasing their execution slot.
-        if not isinstance(self._admission, GroupAdmissionEvent) and await sync_to_async(self.defer)(
+        if not isinstance(self._admission, TaskSetAdmissionEvent) and await sync_to_async(self.defer)(
             excluded=list(self.tasks),
             active=self.algorithm.capacity(len(self.tasks), self.max_concurrent_tasks)[0] if self.algorithm else None,
             requeue=self.requeue_on_pressure,
@@ -355,7 +361,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
             for task in reversed(tasks):
                 task.cancel()
             # Optional observers cannot suppress cleanup, but a failed
-            # cancellation watcher must be visible to the owning group.
+            # cancellation watcher must be visible to the owning task set.
             results = await asyncio.gather(*tasks, return_exceptions=True)
             for result in results:
                 if isinstance(result, Exception):
@@ -364,7 +370,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
     def active_ids(self) -> list[str]:
         return [key for key, task in self.tasks.items() if not task.done() and not self.stopped(key)]
 
-    async def renew_group(self, until: datetime) -> None:
+    async def renew_task_set(self, until: datetime) -> None:
         pass
 
     async def renew_task(self, key: str, until: datetime) -> bool | None:
@@ -374,7 +380,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         pass
 
     @staticmethod
-    def spare_group() -> Hashable | None:
+    def spare_task_set() -> Hashable | None:
         return None
 
     @staticmethod
@@ -409,7 +415,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
 
     async def heartbeat_active_leases(self) -> None:
         # These deadlines let interrupted work resume. The separate Process
-        # heartbeat protects the whole group even while no task is active.
+        # heartbeat protects the whole task set even while no task is active.
         if self._run_task is None or claim_lost():
             return
         now_monotonic = time.monotonic()
@@ -419,7 +425,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         lease_until = timezone.now() + timedelta(seconds=ACTIVE_STATE_LEASE_SECONDS)
         active_task_ids = [task_id for task_id, task in self.tasks.items() if not task.done()]
 
-        await self.renew_group(lease_until)
+        await self.renew_task_set(lease_until)
         for task_id in active_task_ids:
             renewed = await self.renew_task(task_id, lease_until)
             if renewed is False:
@@ -454,33 +460,33 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         other = 0
         if self.slots is not None:
             blocked = min(waiting, max(0, active - 1))
-            self.slots[self.group_id] = max(1, active - blocked)
+            self.slots[self.task_set_id] = max(1, active - blocked)
             other = self.other_slots()
         available_slots, pressure = self.admission.task_slot_decision(
             self.max_concurrent_tasks,
             active - blocked + other,
             self._observed_task_cost,
-            group_id=self.group_id,
+            task_set_id=self.task_set_id,
             minimum_free=minimum_free,
             active_memory=active_memory,
             initial=self.algorithm.initial,
         )
         # Never use host waiters as credit for queuing more of the same
-        # work. Only a different group can spend those freed slots.
+        # work. Only a different task set can spend those freed slots.
         if blocked and available_slots:
             await self._fill_spare_slot()
         return active_task_ids, min(max(0, available_slots - blocked), max(0, room)), pressure
 
     async def _fill_spare_slot(self) -> None:
-        if self.slots is None or time.monotonic() < self._next_group_check or self.execution_interrupted():
+        if self.slots is None or time.monotonic() < self._next_task_set_check or self.execution_interrupted():
             return
-        self._next_group_check = time.monotonic() + RESOURCE_RECHECK_SECONDS
-        pk = await sync_to_async(self.spare_group)()
+        self._next_task_set_check = time.monotonic() + RESOURCE_RECHECK_SECONDS
+        pk = await sync_to_async(self.spare_task_set)()
         if pk and not self.execution_interrupted():
             threading.Thread(target=self.run_spare, args=(pk,), daemon=True, name=self.thread_name).start()
 
     async def refill(self) -> None:
-        if isinstance(self._admission, GroupDeferredEvent):
+        if isinstance(self._admission, TaskSetDeferredEvent):
             return
         if self.algorithm is None:
             return
@@ -506,14 +512,14 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                     await self._deferred("pressure")
             return
         if await sync_to_async(self.higher_priority)(active_task_ids):
-            # Let admitted tasks finish before yielding to a higher priority group.
+            # Let admitted tasks finish before yielding to a higher priority task set.
             await self._deferred("priority")
             return
         pending_task_ids = await sync_to_async(self.pending, thread_sensitive=True)(active_task_ids, available_slots)
         for task_id in pending_task_ids:
             if task_id not in self.tasks:
                 await self.enqueue(task_id)
-        # A short group can run out of work before its last tasks finish.
+        # A short task set can run out of work before its last tasks finish.
         if active_task_ids and len(pending_task_ids) < available_slots:
             await self._fill_spare_slot()
 
@@ -545,7 +551,7 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                 async def refill_explicit() -> None:
                     # While a task is active, admit only the remaining
                     # explicit IDs; never switch to the general queue.
-                    if next_task >= len(ids) or not self.tasks or isinstance(self._admission, GroupDeferredEvent):
+                    if next_task >= len(ids) or not self.tasks or isinstance(self._admission, TaskSetDeferredEvent):
                         return
                     admission = await self.admission_capacity(config)
                     # Lease renewal can cancel an active task before its
@@ -560,11 +566,11 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                         self.max_concurrent_tasks,
                         0,
                         self._observed_task_cost,
-                        group_id=self.group_id,
+                        task_set_id=self.task_set_id,
                         initial=algorithm.initial,
                         minimum_free=minimum_free,
                     )
-                    if isinstance(self._admission, GroupAdmissionEvent):
+                    if isinstance(self._admission, TaskSetAdmissionEvent):
                         # Startup and its first task already passed the same
                         # admission before allocating resources.
                         slots = max(1, slots)
@@ -582,11 +588,11 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                     self.max_concurrent_tasks,
                     other,
                     self._observed_task_cost,
-                    group_id=self.group_id,
+                    task_set_id=self.task_set_id,
                     initial=algorithm.initial,
                     minimum_free=self.limits(config)[1],
                 )
-                if isinstance(self._admission, GroupAdmissionEvent):
+                if isinstance(self._admission, TaskSetAdmissionEvent):
                     slots = max(1, slots)
                 if first:
                     # Admission consumes quota. Count the reserved ID once,

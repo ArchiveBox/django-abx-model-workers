@@ -96,7 +96,7 @@ flowchart LR
 - **[Schedule jobs from several models](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/scheduler.py).** Give each model a `ModelQueue` with a handler that claims the row and saves its result. `Scheduler` checks queues in order and runs maintenance between jobs. `Periodic` sets the interval and `Retention` deletes expired rows in batches.
 - **[Pause or retry a job](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/models.py).** Call `row.pause()` to take the row out of the queue and `row.resume(when=...)` to schedule its return. Use [`renew_process_claim()`](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/claims.py) to extend a reservation during a long command.
 - **[Run several tasks at once](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/runner.py).** `TaskRunner` tracks each task by ID. Emit `TaskStopEvent` on the runner’s bus to stop one active task, or let an operator choose **abort**, **retry** or **skip** after an interruption.
-- **[Distribute work](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/queues.py).** Use `QueuePolicy` and `GroupQueue` to restrict jobs to eligible machines and skip groups that another worker has claimed. [Recover unfinished groups and tasks](https://github.com/ArchiveBox/django-model-workers/blob/main/tests/test_queues.py) after a restart.
+- **[Distribute work](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/queues.py).** Use `QueuePolicy` and `TaskSetQueue` to restrict jobs to eligible machines and skip task sets that another worker has claimed. [Recover unfinished task sets and tasks](https://github.com/ArchiveBox/django-model-workers/blob/main/tests/test_queues.py) after a restart.
 - **[Run queued commands](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/jobs.py).** `run_next_job()` checks the requested command against the registered commands before launching a child process. An unknown command or a failed launch marks the request as failed.
 
 To report queue counts once a minute while the worker above runs continuously, pass a scheduler to `run_pending()`.
@@ -114,13 +114,13 @@ worker = Scheduler(queues=[run_next], before=[Periodic(60, [report_counts])])
 run_pending(worker, daemon=True)
 ```
 
-### `GroupRunner`
+### `TaskSetRunner`
 
-[GroupRunner](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/groups.py) coordinates related tasks, such as one import with a job per file. [Example subclass](https://github.com/ArchiveBox/django-model-workers/blob/main/tests/test_workers.py#L232-L342)
+[TaskSetRunner](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/task_sets.py) coordinates related tasks, such as one import with a job per file. [Example subclass](https://github.com/ArchiveBox/django-model-workers/blob/main/tests/test_workers.py#L232-L342)
 
 1. Supply settings and limits in `configuration()` and `limits()`.
 2. Choose task IDs in `pending()` and decide when busy workers should retry in `defer()`. Subscribe to `TaskStartEvent` on `runner.bus` to run each admitted task.
-3. Register services for [worker and group events](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/events.py) before calling `run_group()`. Load state on `WorkerStartEvent` and call `run_batch()` from `GroupStartEvent`. `GroupCleanupEvent` always runs. Check ownership before each write on `GroupReleaseEvent`.
+3. Register services for [worker and task set events](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/events.py) before calling `run_task_set()`. Load state on `WorkerStartEvent` and call `run_batch()` from `TaskSetStartEvent`. `TaskSetCleanupEvent` always runs. Check ownership before each write on `TaskSetReleaseEvent`.
 
 ### Worker and log pages
 

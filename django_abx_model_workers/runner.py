@@ -1,13 +1,18 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Protocol
 
 from abxbus import BaseEvent, EventBus
 from abxbus.event_handler import EventHandlerAbortedError, EventHandlerCancelledError
 
-from .events import TaskCompletedEvent, TaskSetAbortEvent, TaskSetAdmissionEvent, TaskSetDeferredEvent, TaskStartEvent, TaskStopEvent
+from .events import TaskSetAbortEvent, TaskSetAdmissionEvent, TaskSetDeferredEvent, TaskStopEvent
 from .resource_admission import RESOURCE_RECHECK_SECONDS, ProcessTreeMemorySample, ResourceAdmission
+
+# A task may need an open database or service scope during dispatch. Enter
+# that scope only once the scheduler owns the task and can cancel it.
+type ExecutionEvent = BaseEvent | AbstractAsyncContextManager[BaseEvent | None]
 
 
 class TaskPolicy(Protocol):
@@ -84,7 +89,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
     async def refill(self) -> None:
         """Override this method to start more tasks when capacity becomes available."""
 
-    async def start_task(self, task_id: str) -> asyncio.Task[None] | None:
+    async def start_task(self, task_id: str, event: ExecutionEvent) -> asyncio.Task[None] | None:
         # Completed entries still own their result until the scheduler consumes
         # it. Replacing one here could silently lose a failure.
         if task_id in self.tasks:
@@ -101,39 +106,22 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
             self._memory_overlap.clear()
             if self._observed_task_cost is None:
                 self._warmup_task_id = task_id
-        event = TaskStartEvent(task_id=task_id)
         task = asyncio.create_task(self._execute(event))
         self.tasks[task_id] = task
         self._admission = None
         return task
 
-    async def _execute(self, event: TaskStartEvent) -> None:
-        # bus.emit creates a root even inside a handler. The batch must own
-        # its tasks so observers can attribute failures to the right task set.
-        sender = self._batch_event or self.bus
-        failure = None
+    async def deliver(self, event: ExecutionEvent, *, parent: BaseEvent | None = None) -> None:
+        async with nullcontext(event) if isinstance(event, BaseEvent) else event as request:
+            if request is not None:
+                await (parent or self.bus).emit(request).now()
+                await request.event_results_list()
+
+    async def _execute(self, event: ExecutionEvent) -> None:
         try:
-            await sender.emit(event).now()
-            await event.event_results_list()
-        except BaseException as error:
-            failure = error
-            raise
+            await self.deliver(event, parent=self._batch_event)
         finally:
-            try:
-                completed = await sender.emit(
-                    TaskCompletedEvent(
-                        task_id=event.task_id,
-                        cancelled=isinstance(failure, asyncio.CancelledError) or self.stopped(event.task_id),
-                        error=str(failure) if failure else "",
-                    )
-                ).now()
-                await completed.event_results_list()
-            except BaseException as error:
-                if failure is None:
-                    raise
-                failure.add_note(f"Task completion also failed: {error}")
-            finally:
-                self.wake()
+            self.wake()
 
     async def stop_tasks(self) -> None:
         if not self.tasks:

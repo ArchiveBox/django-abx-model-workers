@@ -20,13 +20,6 @@ class WorkerStartEvent(BaseEvent):
     task_set_id: str
 
 
-class TaskSetStartEvent(BaseEvent):
-    # The queue can grow through discovery. Each admitted job has its
-    # own deadline and the outer worker remains cancellable throughout.
-    task_set_id: str
-    event_timeout: float | None = 0
-
-
 class TaskSetAbortEvent(BaseEvent):
     task_set_id: str
     user_initiated: bool = False
@@ -34,21 +27,10 @@ class TaskSetAbortEvent(BaseEvent):
     event_concurrency: EventConcurrencyMode | None = EventConcurrencyMode.PARALLEL
 
 
-class TaskStartEvent(BaseEvent):
-    task_id: str
-    event_concurrency: EventConcurrencyMode | None = EventConcurrencyMode.PARALLEL
-
-
 class TaskStopEvent(BaseEvent):
     task_id: str
     reason: Literal["pause", "cancel", "ownership"]
     event_concurrency: EventConcurrencyMode | None = EventConcurrencyMode.PARALLEL
-
-
-class TaskCompletedEvent(BaseEvent):
-    task_id: str
-    error: str = ""
-    cancelled: bool = False
 
 
 class WorkerStopEvent(BaseEvent):

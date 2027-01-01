@@ -25,7 +25,6 @@ from .events import (
     TaskSetCleanupEvent,
     TaskSetDeferredEvent,
     TaskSetReleaseEvent,
-    TaskSetStartEvent,
     TaskStopEvent,
     WorkerCleanupEvent,
     WorkerFlushEvent,
@@ -33,7 +32,7 @@ from .events import (
     WorkerStopEvent,
 )
 from .resource_admission import RESOURCE_RECHECK_SECONDS, ResourceAdmission
-from .runner import TaskPolicy, TaskRunner
+from .runner import ExecutionEvent, TaskPolicy, TaskRunner
 
 
 def run_in_thread(run: Callable[[], None], *, name: str) -> None:
@@ -107,7 +106,15 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
 
     async def enqueue(self, key: Key, /) -> None:
         if await self.admit_task():
-            await self.start_task(str(key))
+            await self.start_task(str(key), self.task_event(str(key), self._batch_event))
+
+    @abstractmethod
+    def task_set_event(self) -> ExecutionEvent:
+        """Return the application event whose handler runs the batch."""
+
+    @abstractmethod
+    def task_event(self, task_id: str, parent: BaseEvent | None) -> ExecutionEvent:
+        """Return the application event for one admitted task."""
 
     @abstractmethod
     def pending(self, active: Sequence[Key | str], slots: int, /) -> list[Key]:
@@ -176,10 +183,6 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         admitted = False
         self._run_task = asyncio.current_task()
 
-        async def deliver(event: BaseEvent) -> None:
-            await self.bus.emit(event).now()
-            await event.event_results_list()
-
         async def finish(operation: Awaitable[object]) -> None:
             try:
                 await operation
@@ -190,13 +193,13 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
             if await self.wait_for_resource_admission(claimed=self.claimed):
                 admitted = True
                 self._admission = TaskSetAdmissionEvent(task_set_id=self.task_set_id)
-                await deliver(self._admission)
+                await self.deliver(self._admission)
                 if not await self.cancelled():
                     self._worker = WorkerStartEvent(task_set_id=self.task_set_id)
-                    await deliver(self._worker)
+                    await self.deliver(self._worker)
                     self._observed_task_cost = self.admission.observed_task_cost
                     if not await self.cancelled():
-                        await deliver(TaskSetStartEvent(task_set_id=self.task_set_id))
+                        await self.deliver(self.task_set_event())
         except BaseException as error:
             failures.append(error)
         finally:
@@ -206,15 +209,15 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
             self._worker = WorkerStopEvent(task_set_id=self.task_set_id)
             if task and task.cancelling():
                 await finish(asyncio.sleep(0))
-            await finish(deliver(self._worker))
+            await finish(self.deliver(self._worker))
             await finish(self.stop_tasks())
             if admitted:
                 await finish(self.bus.wait_until_idle(timeout=1 if self.execution_interrupted() else 30))
-                await finish(deliver(WorkerFlushEvent(task_set_id=self.task_set_id)))
-            await finish(deliver(WorkerCleanupEvent(task_set_id=self.task_set_id)))
-            await finish(deliver(TaskSetCleanupEvent(task_set_id=self.task_set_id)))
+                await finish(self.deliver(WorkerFlushEvent(task_set_id=self.task_set_id)))
+            await finish(self.deliver(WorkerCleanupEvent(task_set_id=self.task_set_id)))
+            await finish(self.deliver(TaskSetCleanupEvent(task_set_id=self.task_set_id)))
             if admitted and not claim_lost():
-                await finish(deliver(TaskSetReleaseEvent(task_set_id=self.task_set_id)))
+                await finish(self.deliver(TaskSetReleaseEvent(task_set_id=self.task_set_id)))
             await finish(self.bus.destroy(clear=False))
         if self.user_aborted:
             failures.insert(0, KeyboardInterrupt())
@@ -328,8 +331,7 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
 
     async def _deferred(self, reason: Literal["pressure", "priority"]) -> None:
         self._admission = TaskSetDeferredEvent(task_set_id=self.task_set_id, reason=reason)
-        await self.bus.emit(self._admission).now()
-        await self._admission.event_results_list()
+        await self.deliver(self._admission)
 
     async def admit_task(self) -> bool:
         # Return whether another job may start given the current resource limits and stop requests.
@@ -434,8 +436,7 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
                     continue
                 task = self.tasks.get(task_id)
                 if task is not None and not task.done():
-                    stop = await self.bus.emit(TaskStopEvent(task_id=task_id, reason="ownership")).now()
-                    await stop.event_results_list()
+                    await self.deliver(TaskStopEvent(task_id=task_id, reason="ownership"))
 
     async def admission_capacity(self, config: Config) -> tuple[list[str], int, str | None] | None:
         # Let the owning wait loop settle finished work and record its cost

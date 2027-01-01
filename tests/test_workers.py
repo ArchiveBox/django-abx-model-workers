@@ -6,6 +6,7 @@ from threading import Event
 from time import monotonic
 
 import pytest
+from abxbus import BaseEvent
 from asgiref.sync import sync_to_async
 from django.db import connection, connections
 from django.test.utils import CaptureQueriesContext
@@ -23,12 +24,9 @@ from django_abx_model_workers.claims import (
     renew_process_claim,
 )
 from django_abx_model_workers.events import (
-    TaskCompletedEvent,
     TaskSetAbortEvent,
     TaskSetCleanupEvent,
     TaskSetReleaseEvent,
-    TaskSetStartEvent,
-    TaskStartEvent,
     WorkerCleanupEvent,
     WorkerStartEvent,
     WorkerStopEvent,
@@ -36,6 +34,14 @@ from django_abx_model_workers.events import (
 from django_abx_model_workers.runner import TaskRunner
 from django_abx_model_workers.scanner import Scanner, read_checkpoint
 from django_abx_model_workers.scheduler import first_due_id, run_pending, wait_for_db_change
+
+
+class InventoryEvent(BaseEvent):
+    pass
+
+
+class PackageEvent(BaseEvent):
+    name: str
 
 
 @pytest.mark.django_db(transaction=True)
@@ -152,30 +158,31 @@ def test_completed_tasks_and_duplicate_submission():
         runner = TaskRunner()
         inspected = []
 
-        async def inspect(event: TaskStartEvent):
+        async def inspect(event: PackageEvent):
             result = await asyncio.to_thread(version, "Django")
             inspected.append(result)
 
-        runner.bus.on(TaskStartEvent, inspect)
-        assert await runner.start_task("Django")
-        assert await runner.start_task("Django") is None
+        runner.bus.on(PackageEvent, inspect)
+        assert await runner.start_task("Django", PackageEvent(name="Django"))
+        assert await runner.start_task("Django", PackageEvent(name="Django")) is None
         assert await runner.wait_for_tasks()
         assert not runner.tasks
         assert inspected == [version("Django")]
-        assert await runner.bus.find(TaskCompletedEvent, task_id="Django")
+        event = await runner.bus.find(PackageEvent, name="Django")
+        assert event and event.event_completed_at
         await runner.bus.destroy()
 
     asyncio.run(measure())
 
 
 def test_wait_for_tasks_surfaces_already_failed_task(tmp_path):
-    async def inspect(event: TaskStartEvent):
+    async def inspect(event: PackageEvent):
         await asyncio.to_thread((tmp_path / "inventory.json").read_text)
 
     async def measure():
         runner = TaskRunner()
-        runner.bus.on(TaskStartEvent, inspect)
-        task = await runner.start_task("inventory")
+        runner.bus.on(PackageEvent, inspect)
+        task = await runner.start_task("inventory", PackageEvent(name="inventory"))
         await asyncio.wait([task])
         with pytest.raises(FileNotFoundError):
             await runner.wait_for_tasks()
@@ -234,6 +241,12 @@ def package_task_set():
     from django_abx_model_workers.task_sets import TaskSetRunner
 
     class Packages(TaskSetRunner[tuple[str, ...], str, int]):
+        def task_set_event(self):
+            return InventoryEvent()
+
+        def task_event(self, task_id, parent):
+            return PackageEvent(name=task_id)
+
         def limits(self, config):
             return config, 0, 0
 
@@ -246,10 +259,10 @@ def package_task_set():
         def pending(self, active, slots):
             return [name for name in self.task_set if name not in active and name not in files][:slots]
 
-        async def inspect(self, event: TaskStartEvent):
+        async def inspect(self, event: PackageEvent):
             assert self.algorithm.window == self.configuration()
-            package = await asyncio.to_thread(distribution, event.task_id)
-            files[event.task_id] = len(package.files)
+            package = await asyncio.to_thread(distribution, event.name)
+            files[event.name] = len(package.files)
 
     class Limits:
         initial = 1
@@ -271,7 +284,7 @@ def package_task_set():
     slots = {}
     names = ("Django", "asgiref", "sqlparse")
     runner = Packages(names, task_set_id="packages", admission=ResourceAdmission(), slots=slots)
-    runner.bus.on(TaskStartEvent, runner.inspect)
+    runner.bus.on(PackageEvent, runner.inspect)
     runner.algorithm = Limits()
     runner.max_concurrent_tasks = runner.configuration()
     return runner, files, slots
@@ -286,11 +299,11 @@ def test_package_task_set_records_files_and_closes_report(tmp_path, explicit, ta
     report = tmp_path / "packages.txt"
     output = report.open("w")
 
-    async def execute(event: TaskSetStartEvent):
+    async def execute(event: InventoryEvent):
         await runner.run_batch(event, runner.task_set, runner.configuration(), explicit=explicit, first=[])
-        for event_type in (TaskStartEvent, TaskCompletedEvent):
-            records = await runner.bus.filter(event_type, child_of=event, past=True, future=False)
-            assert sorted(item.task_id for item in records) == sorted(names)
+        records = await runner.bus.filter(PackageEvent, child_of=event, past=True, future=False)
+        assert sorted(item.name for item in records) == sorted(names)
+        assert all(item.event_parent_id == event.event_id and item.event_completed_at for item in records)
 
     async def stop(event: WorkerStopEvent):
         output.writelines(f"{name} {files[name]}\n" for name in sorted(files))
@@ -319,7 +332,7 @@ def test_package_task_set_records_files_and_closes_report(tmp_path, explicit, ta
         if not claim_lost():
             published.hardlink_to(report)
 
-    runner.bus.on(TaskSetStartEvent, execute)
+    runner.bus.on(InventoryEvent, execute)
     runner.bus.on(WorkerStopEvent, stop)
     runner.bus.on(WorkerCleanupEvent, close)
     runner.bus.on(TaskSetReleaseEvent, finish)
@@ -357,7 +370,7 @@ def test_package_task_set_releases_claim_after_errors(tmp_path, package_task_set
         if failure == "load":
             report.with_suffix(".in").read_text().splitlines()
 
-    async def execute(event: TaskSetStartEvent):
+    async def execute(event: InventoryEvent):
         if failure == "execute":
             report.with_suffix(".in").read_text().splitlines()
         if failure == "abort":
@@ -395,7 +408,7 @@ def test_package_task_set_releases_claim_after_errors(tmp_path, package_task_set
         "abort": KeyboardInterrupt,
     }
     runner.bus.on(WorkerStartEvent, load)
-    runner.bus.on(TaskSetStartEvent, execute)
+    runner.bus.on(InventoryEvent, execute)
     runner.bus.on(WorkerStopEvent, stop)
     runner.bus.on(WorkerCleanupEvent, close)
     runner.bus.on(TaskSetCleanupEvent, cleanup)

@@ -1,0 +1,55 @@
+django_abx_model_workers/claims.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1-201
+README.md
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1,3,15,20,27,46,84,86,88,90,96-100,106,119,123,128,132,136,138
+.github/workflows/tests.yml
+  s_f7f091a1158b0b::t_2f8d2874028bfa 23,41,50
+django_abx_model_workers/__init__.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1-32
+django_abx_model_workers/live.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1-168
+django_abx_model_workers/runner.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1-305
+django_abx_model_workers/events.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1-74
+bin/screenshots.sh
+  s_f7f091a1158b0b::t_2f8d2874028bfa 50,64
+tests/test_live.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 14-15
+tests/test_queues.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 9-12
+tests/test_resource_admission.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 8-9
+django_abx_model_workers/task_sets.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1-625
+tests/inventory/models.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 5-6
+tests/test_workers.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 15-16,25,36-38,206,233-234
+django_abx_model_workers/resource_admission.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1-908
+pyproject.toml
+  s_f7f091a1158b0b::t_2f8d2874028bfa 2,17,44
+django_abx_model_workers/queues.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1-384
+django_abx_model_workers/progress.py
+  s_f7f091a1158b0b::t_2f8d2874028bfa 1-183
+uv.lock
+  s_f7f091a1158b0b::t_096de36348117f 234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c4f5c7d914172fdd36ddf7ef89b2f20604b95ae8",
+  "prompts": {},
+  "sessions": {
+    "s_f7f091a1158b0b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cfe8-e04a-7a70-9c00-d88fe4c07914",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}

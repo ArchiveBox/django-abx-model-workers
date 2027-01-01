@@ -10,25 +10,40 @@ from .resource_admission import RESOURCE_RECHECK_SECONDS, ResourceAdmission
 
 
 class WorkerApplication(ABC):
-    """Subclass this for each server worker. At startup the server calls `load()` to create the application. The worker
-    samples available resources and adjusts the application’s request limit while it runs. At shutdown it stops
-    sampling and calls `shutdown()`.
+    """Run one ASGI application per worker process. Implement `load()`, `admission()` and `shutdown()`
+    as static methods and give the server an instance of the subclass. The server must send ASGI lifespan
+    messages. [ArchiveBox’s HTTP worker](https://github.com/ArchiveBox/ArchiveBox/blob/dev/archivebox/workers/http_server.py)
+    shows how to initialize Django after the worker process starts.
+
+    On startup the worker reads `WEB_CONCURRENCY`, defaulting to one process, and sets the first
+    request limit before accepting traffic. During shutdown it stops sampling before releasing resources.
     """
 
     @staticmethod
     @abstractmethod
-    def load() -> Any: ...
+    def load() -> Any:
+        """Create the ASGI application in a worker thread during lifespan startup. The returned callable
+        must expose the active request count as `active` and accept updates to `max_active` and `resource_sample`.
+        """
+        ...
 
     @staticmethod
     @abstractmethod
-    def shutdown() -> None: ...
+    def shutdown() -> None:
+        """Close process-local resources in a worker thread before the server receives `lifespan.shutdown.complete`."""
+        ...
 
     @staticmethod
     @abstractmethod
-    def admission() -> ResourceAdmission: ...
+    def admission() -> ResourceAdmission:
+        """Return the worker’s `ResourceAdmission` instance. Reuse it across samples to track changes in load."""
+        ...
 
     @staticmethod
     def request_scope(scope):
+        """Return the scope passed to the application. Override this to attach request metadata.
+        The default passes the original scope through unchanged. Lifespan messages stay with the worker.
+        """
         return scope
 
     def __init__(self):
@@ -36,6 +51,9 @@ class WorkerApplication(ABC):
         self.workers = 1
 
     async def update_request_limit(self):
+        """Sample capacity off the event loop and update the application’s request limit. The worker calls
+        this at startup and periodically while serving. A lower limit leaves active requests running.
+        """
         resource_admission = self.admission()
 
         assert self.application is not None, "Worker startup has not completed"

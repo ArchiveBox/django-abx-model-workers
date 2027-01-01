@@ -140,15 +140,66 @@ Workers write the logs. The view reads them after your `protect` decorator grant
 
 [`from django_abx_model_workers.asgi import WorkerApplication`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/asgi.py#L12)
 
-Subclass this for each server worker. At startup the server calls `load()` to create the application. The worker
-samples available resources and adjusts the application’s request limit while it runs. At shutdown it stops
-sampling and calls `shutdown()`.
+```text
+class WorkerApplication(ABC):
+    @staticmethod
+    @abstractmethod
+    def load() -> Any: ...
+    @staticmethod
+    @abstractmethod
+    def shutdown() -> None: ...
+    @staticmethod
+    @abstractmethod
+    def admission() -> ResourceAdmission: ...
+    @staticmethod
+    def request_scope(scope): ...
+    def __init__(self): ...
+    async def update_request_limit(self): ...
+    async def __call__(self, scope, receive, send): ...
+```
 
-`WorkerApplication()`
+Run one ASGI application per worker process. Implement [`load()`](#workerapplicationload), [`admission()`](#workerapplicationadmission) and [`shutdown()`](#workerapplicationshutdown)
+as static methods and give the server an instance of the subclass. The server must send ASGI lifespan
+messages. [ArchiveBox’s HTTP worker](https://github.com/ArchiveBox/ArchiveBox/blob/dev/archivebox/workers/http_server.py)
+shows how to initialize Django after the worker process starts.
+
+On startup the worker reads `WEB_CONCURRENCY`, defaulting to one process, and sets the first
+request limit before accepting traffic. During shutdown it stops sampling before releasing resources.
+
+#### `WorkerApplication.load`
+
+Create the ASGI application in a worker thread during lifespan startup. The returned callable
+must expose the active request count as `active` and accept updates to `max_active` and `resource_sample`.
+
+#### `WorkerApplication.shutdown`
+
+Close process-local resources in a worker thread before the server receives `lifespan.shutdown.complete`.
+
+#### `WorkerApplication.admission`
+
+Return the worker’s [`ResourceAdmission`](#resourceadmission) instance. Reuse it across samples to track changes in load.
+
+#### `WorkerApplication.request_scope`
+
+Return the scope passed to the application. Override this to attach request metadata.
+The default passes the original scope through unchanged. Lifespan messages stay with the worker.
+
+#### `WorkerApplication.update_request_limit`
+
+Sample capacity off the event loop and update the application’s request limit. The worker calls
+this at startup and periodically while serving. A lower limit leaves active requests running.
 
 ### `renew_process_claim`
 
 [`from django_abx_model_workers.claims import renew_process_claim`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/claims.py#L51)
+
+```text
+@contextmanager
+def renew_process_claim(
+    owner, *, name, process=None, read_only=None, interval=10,
+    lost_message=None,
+): ...
+```
 
 Keep an existing reservation alive during a long job. Pass a queryset restricted to the owning
 process and attempt. A thread checks every `interval` seconds and extends an unexpired claim to 60 seconds
@@ -158,93 +209,116 @@ The context yields a `threading.Event`. Stop work when it is set. A missing or e
 error stops renewal. While `read_only()` is true the thread checks expiry without writing. With
 `lost_message`, [`claim_lost()`](#claim_lost) reports the loss and normal exit raises `RuntimeError` if the claim was lost.
 
-```text
-renew_process_claim(
-    owner, *, name, process=None, read_only=None, interval=10,
-    lost_message=None,
-)
-```
-
 ### `lifecycle_locks_held`
 
 [`from django_abx_model_workers.claims import lifecycle_locks_held`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/claims.py#L95)
 
-Check whether this thread is inside a [`lifecycle_lock()`](#lifecycle_lock) block.
+```text
+def lifecycle_locks_held() -> bool: ...
+```
 
-`lifecycle_locks_held() -> bool`
+Check whether this thread is inside a [`lifecycle_lock()`](#lifecycle_lock) block.
 
 ### `after_lifecycle_locks`
 
 [`from django_abx_model_workers.claims import after_lifecycle_locks`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/claims.py#L100)
 
+```text
+def after_lifecycle_locks(callback: Callable[[], None]) -> bool: ...
+```
+
 Arrange for a callback to run when the current operation releases its locks. Return `False` if there is no lock
 and the caller must run the callback itself.
-
-`after_lifecycle_locks(callback: Callable[[], None]) -> bool`
 
 ### `lifecycle_lock`
 
 [`from django_abx_model_workers.claims import lifecycle_lock`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/claims.py#L114)
 
-Hold a local file lock while changing a job’s state. Nested calls with the same key reuse the lock.
+```text
+@contextmanager
+def lifecycle_lock(key: str, lock_path: Path) -> Generator[None]: ...
+```
 
-`lifecycle_lock(key: str, lock_path: Path) -> Generator[None]`
+Hold a local file lock while changing a job’s state. Nested calls with the same key reuse the lock.
 
 ### `claim_lost`
 
 [`from django_abx_model_workers.claims import claim_lost`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/claims.py#L181)
 
-Check reservations tracked by [`renew_process_claim()`](#renew_process_claim) with `lost_message` in the current context.
+```text
+def claim_lost() -> bool: ...
+```
 
-`claim_lost() -> bool`
+Check reservations tracked by [`renew_process_claim()`](#renew_process_claim) with `lost_message` in the current context.
 
 ### `held_claims`
 
 [`from django_abx_model_workers.claims import held_claims`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/claims.py#L187)
 
-Return the claim keys registered by the current context’s [`claim_scope()`](#claim_scope) blocks.
+```text
+def held_claims() -> list[str]: ...
+```
 
-`held_claims() -> list[str]`
+Return the claim keys registered by the current context’s [`claim_scope()`](#claim_scope) blocks.
 
 ### `claim_scope`
 
 [`from django_abx_model_workers.claims import claim_scope`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/claims.py#L193)
 
-Yield whether the current operation already owns this claim.
+```text
+@contextmanager
+def claim_scope(key: str) -> Generator[bool]: ...
+```
 
-`claim_scope(key: str) -> Generator[bool]`
+Yield whether the current operation already owns this claim.
 
 ### `TaskSetAdmissionEvent`
 
 [`from django_abx_model_workers.events import TaskSetAdmissionEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py#L8)
 
+```text
+class TaskSetAdmissionEvent(BaseEvent):
+    task_set_id: str
+```
+
 The runner reserved capacity for `task_set_id`. Startup and the first task share this reservation.
 Use this event to report admission. The runner checks for cancellation again before [`WorkerStartEvent`](#workerstartevent).
-
-`TaskSetAdmissionEvent(*, task_set_id: str)`
 
 ### `TaskSetDeferredEvent`
 
 [`from django_abx_model_workers.events import TaskSetDeferredEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py#L16)
 
+```text
+class TaskSetDeferredEvent(BaseEvent):
+    task_set_id: str
+    reason: Literal['pressure', 'priority']
+```
+
 The runner postponed admission for `task_set_id`. A `reason` of `"pressure"` means the worker
 needs more resources. With `"priority"`, another task set has precedence. Check the queue for the
 next retry time. A worker that keeps its claim can wait and check capacity again.
-
-`TaskSetDeferredEvent(*, task_set_id: str, reason: Literal['pressure', 'priority'])`
 
 ### `WorkerStartEvent`
 
 [`from django_abx_model_workers.events import WorkerStartEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py#L26)
 
+```text
+class WorkerStartEvent(BaseEvent):
+    task_set_id: str
+```
+
 Load the rows, configuration and services for `task_set_id`. The runner waits for these handlers
 before requesting the application’s task set event. If startup fails, the runner still runs cleanup.
-
-`WorkerStartEvent(*, task_set_id: str)`
 
 ### `TaskStopEvent`
 
 [`from django_abx_model_workers.events import TaskStopEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py#L34)
+
+```text
+class TaskStopEvent(BaseEvent):
+    task_id: str
+    reason: Literal['pause', 'cancel', 'ownership']
+```
 
 Ask the services handling `task_id` to stop just that task. The runner records the first request
 for a running ID and wakes the scheduler.
@@ -256,49 +330,64 @@ for a running ID and wakes the scheduler.
 For pause and cancel, subscribe on the same bus to stop subprocesses or other external work.
 Use [`TaskRunner.stopped()`](#taskrunnerstopped) to check the request while the task is tracked.
 
-`TaskStopEvent(*, task_id: str, reason: Literal['pause', 'cancel', 'ownership'])`
-
 ### `WorkerStopEvent`
 
 [`from django_abx_model_workers.events import WorkerStopEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py#L51)
+
+```text
+class WorkerStopEvent(BaseEvent):
+    task_set_id: str
+```
 
 Stop producers for `task_set_id` while consumers can still persist the final writes.
 This is the first shutdown event, even when admission or startup failed. Handlers must tolerate
 partially initialized services.
 
-`WorkerStopEvent(*, task_set_id: str)`
-
 ### `WorkerFlushEvent`
 
 [`from django_abx_model_workers.events import WorkerFlushEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py#L60)
 
+```text
+class WorkerFlushEvent(BaseEvent):
+    task_set_id: str
+```
+
 Persist outstanding reports for an admitted `task_set_id`. The runner attempts to drain tasks
 and wait for the bus to go idle before this event. Complete pending writes before [`WorkerCleanupEvent`](#workercleanupevent).
-
-`WorkerFlushEvent(*, task_set_id: str)`
 
 ### `WorkerCleanupEvent`
 
 [`from django_abx_model_workers.events import WorkerCleanupEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py#L68)
 
+```text
+class WorkerCleanupEvent(BaseEvent):
+    task_set_id: str
+```
+
 Close worker resources such as log streams for `task_set_id`.
 This runs even if startup, stop or flush raised an exception.
-
-`WorkerCleanupEvent(*, task_set_id: str)`
 
 ### `TaskSetCleanupEvent`
 
 [`from django_abx_model_workers.events import TaskSetCleanupEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py#L76)
 
+```text
+class TaskSetCleanupEvent(BaseEvent):
+    task_set_id: str
+```
+
 Finish cleanup shared by all tasks in `task_set_id`. Wait for outstanding work such as a
 background copy here. Cleanup also runs after ownership loss, so keep changes requiring an
 active claim in [`TaskSetReleaseEvent`](#tasksetreleaseevent).
 
-`TaskSetCleanupEvent(*, task_set_id: str)`
-
 ### `TaskSetReleaseEvent`
 
 [`from django_abx_model_workers.events import TaskSetReleaseEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/events.py#L85)
+
+```text
+class TaskSetReleaseEvent(BaseEvent):
+    task_set_id: str
+```
 
 Publish the final state or release resources owned by `task_set_id`. The runner emits this
 after cleanup only for an admitted task set whose claim has not been lost.
@@ -306,89 +395,169 @@ after cleanup only for an admitted task set whose claim has not been lost.
 Handlers run serially. Check ownership again before each write because it can change while
 an earlier handler waits. Keep independent releases in separate handlers so both get a chance to run.
 
-`TaskSetReleaseEvent(*, task_set_id: str)`
-
 ### `run_next_job`
 
 [`from django_abx_model_workers.jobs import run_next_job`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/jobs.py#L10)
+
+```text
+def run_next_job(
+    jobs, *, running, registry, prepare, cwd, scan_command=None,
+    invalid_request='Invalid worker request.',
+) -> None: ...
+```
 
 Call during a scheduling pass to launch one queued command. The worker reserves the row, checks the command
 against your registry and starts a child process. The child records the result. Invalid commands and launch
 failures mark the row as failed.
 
-```text
-run_next_job(
-    jobs, *, running, registry, prepare, cwd, scan_command=None,
-    invalid_request='Invalid worker request.',
-)
-```
-
 ### `runner_status`
 
 [`from django_abx_model_workers.live import runner_status`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/live.py#L26)
 
+```text
+def runner_status(
+    *, current_machine: Callable[[], Model | None], processes: QuerySet,
+    machines: Callable[[], QuerySet], cache_key: str | None = None,
+) -> RunnerStatus: ...
+```
+
 Check for a live local PID and for other machines serving the queue. Only the local PID can
 be inspected on this host. Pass `cache_key` to share the sample for 15 seconds across authorized views.
-
-`runner_status(*, current_machine, processes, machines, cache_key=None)`
 
 ### `queue_status`
 
 [`from django_abx_model_workers.live import queue_status`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/live.py#L67)
 
-Count only jobs in the caller's authorized queryset.
+```text
+def queue_status(
+    tasks: QuerySet, *, queued: str, started: str,
+    active_ids: Callable[[], Iterable[UUID | str | int]],
+) -> QueueStatus: ...
+```
 
-`queue_status(tasks, *, queued, started, active_ids)`
+Count only jobs in the caller's authorized queryset.
 
 ### `WorkerStatus`
 
 [`from django_abx_model_workers.live import WorkerStatus`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/live.py#L78)
 
-Accumulate task and worker status from a single pass over running processes.
-
 ```text
-WorkerStatus(
-    worker_ids=set(), task_set_hosts=dict(), task_ids=set(),
-    started_at=dict(),
-)
+@dataclass
+class WorkerStatus:
+    worker_ids: set[str] = field(default_factory=set)
+    task_set_hosts: dict[str, str] = field(default_factory=dict)
+    task_ids: set[str] = field(default_factory=set)
+    started_at: dict[str, datetime] = field(default_factory=dict)
+    def record(
+        self, *, worker_id: str, task_set_id: str, hostname: str,
+        task_id: str | None, started_at: datetime | None,
+    ) -> None: ...
+    def task_state(
+        self, task_id: str, *, started: bool, retry_at: datetime | None,
+        now: datetime,
+    ) -> Literal['running', 'interrupted', 'waiting']: ...
+    def task_set_state(
+        self, task_set_id: str, *, paused: bool,
+    ) -> Literal['running', 'paused', 'waiting']: ...
 ```
+
+Accumulate task and worker status from a single pass over running processes.
 
 #### `WorkerStatus.record`
 
 Record one live process. For each task retain the earliest start time among its current processes.
-
-`record(*, worker_id, task_set_id, hostname, task_id, started_at)`
 
 #### `WorkerStatus.task_state`
 
 Return `running` for a live task or `interrupted` for a started task whose deadline is absent
 or expired. An unexpired lease can belong to a peer between processes, so the display shows `waiting`.
 
-`task_state(task_id, *, started, retry_at, now)`
-
 #### `WorkerStatus.task_set_state`
 
 Return `paused` for a paused parent, otherwise `running` for a known host or `waiting`.
-
-`task_set_state(task_set_id, *, paused)`
 
 ### `ResourceUsage`
 
 [`from django_abx_model_workers.live import ResourceUsage`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/live.py#L138)
 
-Publish local and remote samples independently of polling or open viewers.
-
 ```text
-ResourceUsage(
-    *, cpu_capacity, cache, prefix, samples, limits=(), ready=None,
-    shared=None, logger=logging.getLogger(__name__),
-    error_message='Could not sample resource usage',
-)
+@dataclass(kw_only=True)
+class ResourceUsage:
+    cpu_capacity: Callable[[], float]
+    cache: str
+    prefix: str
+    samples: MutableMapping[str, ResourceSample]
+    limits: tuple[str, ...] = ()
+    ready: Event | None = None
+    shared: Callable[[], bool] | None = None
+    logger: logging.Logger = logging.getLogger(__name__)
+    error_message: str = 'Could not sample resource usage'
+    async def __call__(
+        self, task_set_id: str, processes: Mapping[Any, Subprocess], config: Config,
+    ) -> None: ...
+    def read(
+        self, task_set_id: str, *, now: datetime,
+        remote: Mapping[str, ResourceSample] | None = None,
+    ) -> ResourceSample | None: ...
 ```
+
+Publish local and remote samples independently of polling or open viewers.
 
 ### `ModelWithQueue`
 
 [`from django_abx_model_workers.models import ModelWithQueue`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/models.py#L27)
+
+```text
+class ModelWithQueue(models.Model):
+    @staticmethod
+    def StatusField(
+        *,
+        choices: 'type[models.TextChoices] | Iterable[tuple[str, str | Promise]]' = DefaultStatusChoices.choices,
+        default: str = DefaultStatusChoices.QUEUED, max_length: int = 15,
+    ) -> models.CharField: ...
+    @staticmethod
+    def RetryAtField(
+        *, default: Callable[[], datetime] = timezone.now, help_text: str = '',
+    ) -> 'models.DateTimeField[str | date | None, datetime | None]': ...
+    @classmethod
+    def status_counts(
+        cls, queryset: models.QuerySet | None = None,
+        statuses: Iterable[str] | None = None,
+    ) -> dict[str, int]: ...
+    @property
+    def RETRY_AT(self) -> datetime | None: ...
+    @RETRY_AT.setter
+    def RETRY_AT(self, value: datetime | None) -> None: ...
+    @property
+    def STATE(self) -> str: ...
+    @STATE.setter
+    def STATE(self, value: str) -> None: ...
+    @staticmethod
+    def outside_runner() -> tuple[str, str | None] | None: ...
+    def save(self, *args: Any, **kwargs: Any) -> None: ...
+    def bump_retry_at(self, seconds: int = 10) -> None: ...
+    @property
+    def is_paused(self) -> bool: ...
+    def safe_update(
+        self, update_fields: dict[str, Any], *, refresh: bool = True,
+        extra_filter: dict[str, Any] | None = None,
+    ) -> bool: ...
+    def pause(self, *, save: bool = True) -> bool: ...
+    def resume(self, *, when: datetime | None = None, save: bool = True) -> bool: ...
+    def update_and_requeue(self, *, refresh: bool = True, **kwargs: Any) -> bool: ...
+    @classmethod
+    def get_queue(cls): ...
+    @classmethod
+    def claim_for_worker(
+        cls, obj: 'ModelWithQueue', lock_seconds: int = ACTIVE_STATE_LEASE_SECONDS,
+    ) -> bool: ...
+    def claim_processing_lock(
+        self, lock_seconds: int = ACTIVE_STATE_LEASE_SECONDS, *,
+        refresh: bool = False,
+    ) -> bool: ...
+    @classmethod
+    def extend_choices(cls, base_choices: type[models.TextChoices]): ...
+```
 
 Inherit from this abstract Django model to turn each new row into a queued job.
 
@@ -403,13 +572,9 @@ A worker picks a row with [`get_queue()`](#modelwithqueueget_queue), calls [`cla
 
 Count jobs by status. Pass a queryset to count only a subset, or provide the statuses you want to display.
 
-`status_counts(queryset=None, statuses=None)`
-
 #### `ModelWithQueue.bump_retry_at`
 
 Move this instance’s retry time forward from now by `seconds`. Save the change explicitly.
-
-`bump_retry_at(seconds: int = 10) -> None`
 
 #### `ModelWithQueue.is_paused`
 
@@ -421,21 +586,15 @@ Write fields in one update guarded by the primary key and any `extra_filter` con
 The method sets `modified_at` unless supplied. By default it reloads the row even if the guard failed.
 A return value of `False` means the row was deleted or no longer matches.
 
-`safe_update(update_fields, *, refresh=True, extra_filter=None)`
-
 #### `ModelWithQueue.pause`
 
 Stop a job from becoming due until it is resumed. Return `False` if it cannot be paused. With `save=False`,
 change only the Python object.
 
-`pause(*, save: bool = True) -> bool`
-
 #### `ModelWithQueue.resume`
 
 Put a paused job back in the queue for the given time, or immediately if `when` is omitted. Return whether the
 change succeeded.
-
-`resume(*, when: datetime | None = None, save: bool = True) -> bool`
 
 #### `ModelWithQueue.update_and_requeue`
 
@@ -445,228 +604,317 @@ means this attempt could not publish its result. Stop writing and let the curren
 Supply a future `retry_at` to schedule a retry, or `retry_at=None` to take the row out of the queue.
 Pass the new `status` in the same call when the job changes state.
 
-`update_and_requeue(*, refresh: bool = True, **kwargs: Any) -> bool`
-
 #### `ModelWithQueue.get_queue`
 
 Return rows whose retry time has arrived, earliest first. Selecting a row leaves it available to other workers.
-
-`get_queue()`
 
 #### `ModelWithQueue.claim_for_worker`
 
 Reserve `obj` only if its stored deadline is due and still matches the loaded value. On success,
 update `retry_at` and `modified_at` in the database and on the instance. The status stays unchanged.
 
-`claim_for_worker(obj, lock_seconds=ACTIVE_STATE_LEASE_SECONDS)`
-
 #### `ModelWithQueue.claim_processing_lock`
 
 Reserve a due job for 60 seconds by default. Start work only if this returns `True`. Another worker can retry
 after the deadline if the first one stops.
 
-`claim_processing_lock(lock_seconds=ACTIVE_STATE_LEASE_SECONDS, *, refresh=False)`
-
 #### `ModelWithQueue.extend_choices`
 
 Decorate a Django `TextChoices` class to combine its states with the supplied base choices.
-
-`extend_choices(base_choices: type[models.TextChoices])`
 
 ### `JobQueue`
 
 [`from django_abx_model_workers.progress import JobQueue`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/progress.py#L33)
 
+```text
+@dataclass
+class JobQueue:
+    registry: Callable[[], Mapping[str, Mapping[str, Any]]]
+    process: type[Process]
+    query: JobQuery
+    count: Callable[[Mapping[str, Any], Sequence[str], bool], int]
+    resuming: Q
+    queued_status: str = 'queued'
+    running_status: str = 'running'
+    cache: str = 'default'
+    prefix: str = 'job'
+    def worker_types(self, *, scanned: bool = False) -> tuple[str, ...]: ...
+    def report(self, key, counts, *, detail='', queued=False): ...
+    def advance(self, key, count, *, queued=False): ...
+    def clear(self, key): ...
+    def rows(self, *, live=False): ...
+    def pending(self) -> QuerySet: ...
+```
+
 Create one queue for the job types shown together. Workers call [`report()`](#jobqueuereport) as counts change. Each report
 replaces the last sample in the cache or on the process record. The display calls [`rows()`](#jobqueuerows) to group those
 samples by operation.
 
-```text
-JobQueue(
-    registry, process, query, count, resuming, queued_status='queued',
-    running_status='running', cache='default', prefix='job',
-)
-```
-
 #### `JobQueue.worker_types`
 
 List registered job types with commands. Pass `scanned=True` to select only types with a scan step.
-
-`worker_types(*, scanned: bool = False) -> tuple[str, ...]`
 
 #### `JobQueue.report`
 
 Report the latest counts for one operation. Set `queued=True` until work begins. A process key
 stores the JSON sample in `stdout` for the next claim renewal. Other keys use the cache for two minutes.
 
-`report(key, counts, *, detail='', queued=False)`
-
 #### `JobQueue.advance`
 
 Increment a cached sample, leaving the final item pending until cleanup completes.
 If the sample expired, the next [`report()`](#jobqueuereport) supplies fresh counts.
 
-`advance(key, count, *, queued=False)`
-
 #### `JobQueue.clear`
 
 Remove the cached sample for this key when work finishes.
-
-`clear(key)`
 
 #### `JobQueue.rows`
 
 Return progress grouped by operation. With `live=True`, show only active work that has run for at least three
 seconds.
 
-`rows(*, live=False)`
-
 #### `JobQueue.pending`
 
 Return queued jobs due now, including jobs shared across workers.
-
-`pending() -> QuerySet`
 
 ### `QueuePolicy`
 
 [`from django_abx_model_workers.queues import QueuePolicy`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/queues.py#L23)
 
+```text
+@dataclass
+class QueuePolicy[Parent: 'ModelWithQueue', Child: 'ModelWithQueue']:
+    task_sets: type[Parent]
+    tasks: type[Child]
+    relation: str
+    children: str
+    task_order: tuple[str, ...]
+    task_set_states: Sequence[str]
+    task_states: Sequence[str]
+    oldest: tuple[str, ...] = ('retry_at', 'pk')
+    newest: tuple[str, ...] = ('-retry_at', '-pk')
+    shared: Callable[[], bool] = lambda: False
+    owned: Callable[[], QuerySet] | None = None
+    live: Callable[[], QuerySet] | None = None
+    affinity: str | None = None
+    matches: Callable[[str | None], bool] | None = None
+    deferred: dict[Hashable, float] = field(default_factory=dict)
+    def active(self) -> QuerySet[Child]: ...
+    def select(self, queryset: QuerySet, *, newest_first: bool = False): ...
+    def next_task_set(self, active: QuerySet[Child], *, scoped: bool = False): ...
+    def next_task(
+        self, active: QuerySet[Child], *, scoped: bool = False,
+        preferred: object | None = None,
+    ): ...
+    def higher_priority(self, task_set_id: str, active: Sequence[str]) -> bool: ...
+    def preferred(
+        self, active: QuerySet[Child], *, machines: QuerySet, machine_id: object,
+        orders: Sequence[str], resource: str, fallback: Expression,
+        resolve: Callable[[str], str], spare: bool = False,
+    ): ...
+    def ready(
+        self, pending: QuerySet[Child], busy: QuerySet[Child], slots: int, *,
+        task_set_id: Hashable, resource: str,
+        select: Callable[[QuerySet[Child], QuerySet[Child], int], Iterable[tuple[Hashable, str]]],
+        admit: Callable[[str, float], float | None],
+        defer: Callable[[Hashable, float], object],
+        report: Callable[[Hashable, dict[Hashable, float], datetime | None], None],
+    ) -> list: ...
+    def run_spare(
+        self, key: object, *, lock: AbstractContextManager[bool],
+        read_only: Callable[[], bool], task: Callable[[Child], bool],
+        task_set: Callable[[Parent], bool],
+    ) -> None: ...
+    def next_delay(self, task_set_id: Hashable) -> float: ...
+```
+
 Choose work across related Django models. Set `relation` to the child’s foreign key and `children`
 to the reverse relation. Supply the runnable states for each model and the ordering within one task set.
 Selection chooses candidates. The worker still needs to reserve each row.
 
-```text
-QueuePolicy(
-    task_sets, tasks, relation, children, task_order, task_set_states,
-    task_states, oldest=('retry_at', 'pk'), newest=('-retry_at', '-pk'),
-    shared=lambda: False, owned=None, live=None, affinity=None, matches=None,
-    deferred=dict(),
-)
-```
-
 #### `QueuePolicy.active`
 
 Return due children whose own status and parent’s status both allow execution.
-
-`active() -> QuerySet[Child]`
 
 #### `QueuePolicy.next_task_set`
 
 Choose a parent for the supplied children. An unscoped pass also considers queued parents that
 have no children yet, so a newly submitted task set can start before an older backlog.
 
-`next_task_set(active: QuerySet[Child], *, scoped: bool = False)`
-
 #### `QueuePolicy.next_task`
 
 Select a task within the preferred or next task set, preserving `task_order` inside the set.
-
-`next_task(active, *, scoped=False, preferred=None)`
 
 #### `QueuePolicy.preferred`
 
 Use fresh machine heartbeats to distribute work across peers. Treat the result as a preference
 and recheck ownership when claiming the task set.
 
-```text
-preferred(
-    active, *, machines, machine_id, orders, resource, fallback, resolve,
-    spare=False,
-)
-```
-
 #### `QueuePolicy.ready`
 
 Find up to `slots` runnable IDs, scanning past blocked resources. If every candidate is blocked,
 a shared worker defers locally so a peer with different limits can still take the job.
 
-`ready(pending, busy, slots, *, task_set_id, resource, select, admit, defer, report)`
-
 ### `TaskSetQueue`
 
 [`from django_abx_model_workers.queues import TaskSetQueue`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/queues.py#L264)
 
+```text
+@dataclass
+class TaskSetQueue[Parent: 'ModelWithQueue', Child: 'ModelWithQueue']:
+    task_sets: ModelQueue[Parent]
+    tasks: ModelQueue[Child]
+    policy: QueuePolicy[Parent, Child]
+    maintenance: ModelQueue[Child]
+    cleanup: Sequence[Q]
+    preferred: Callable[[QuerySet[Child]], Hashable | None] | None = None
+    allowed: Callable[[], bool] | None = None
+    def run_due(
+        self, task_set_id=None, *, busy: Callable[[], bool] | None = None,
+        maintain: bool = True,
+    ) -> bool: ...
+```
+
 Combine queues for parents, tasks and maintenance with a [`QueuePolicy`](#queuepolicy). Pass [`run_due`](#tasksetqueuerun_due) to a
 [`Scheduler`](#scheduler) to handle one unit of work per pass.
-
-```text
-TaskSetQueue(
-    task_sets, tasks, policy, maintenance, cleanup, preferred=None,
-    allowed=None,
-)
-```
 
 #### `TaskSetQueue.run_due`
 
 Try due children, queued parents and started work before maintenance. Supply `task_set_id`
 to restrict this pass to one parent, or `maintain=False` to leave cleanup to another worker.
 
-`run_due(task_set_id=None, *, busy=None, maintain=True)`
-
 ### `reconcile_task_set`
 
 [`from django_abx_model_workers.queues import reconcile_task_set`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/queues.py#L315)
+
+```text
+def reconcile_task_set(
+    task_set: 'ModelWithQueue', tasks: QuerySet['ModelWithQueue'], *,
+    runnable: Iterable[str], open_states: Iterable[str], lock_seconds: int,
+    finished: Callable[[], bool], finish: Callable[[], object],
+) -> bool | None: ...
+```
 
 Check child deadlines and the parent reservation before starting a task set. Start work only
 when this returns `None`. A result of `True` means the pass handled the transition. `False` leaves
 the task set for another pass.
 
-```text
-reconcile_task_set(
-    task_set, tasks, *, runnable, open_states, lock_seconds, finished, finish,
-)
-```
-
 ### `recover_tasks`
 
 [`from django_abx_model_workers.queues import recover_tasks`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/queues.py#L366)
 
+```text
+def recover_tasks(
+    task_sets: QuerySet['ModelWithQueue'], tasks: QuerySet['ModelWithQueue'],
+    interrupted: QuerySet, *, relation: str, eligible: Q, now: datetime,
+) -> int: ...
+```
+
 Requeue interrupted tasks that still match the loaded deadline and active status. Bring queued
 parents forward with them and mark other interrupted tasks due for review. Return the number of tasks updated.
-
-`recover_tasks(task_sets, tasks, interrupted, *, relation, eligible, now)`
 
 ### `recover_task_sets`
 
 [`from django_abx_model_workers.queues import recover_task_sets`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/queues.py#L398)
 
+```text
+def recover_task_sets(
+    task_sets: QuerySet['ModelWithQueue'], active: QuerySet, due: QuerySet, *,
+    now: datetime,
+) -> tuple[int, int, int]: ...
+```
+
 Requeue interrupted parents. Return counts for parents with due children, only delayed children
 and no active children, in that order. Use correlated `active` and `due` querysets scoped to the parent.
-
-`recover_task_sets(task_sets, active, due, *, now)`
 
 ### `ResourceAdmission`
 
 [`from django_abx_model_workers.resource_admission import ResourceAdmission`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/resource_admission.py#L193)
 
+```text
+class ResourceAdmission:
+    def slow_pending_requests(self, now: float) -> int: ...
+    @staticmethod
+    def cpu_capacity() -> float: ...
+    def __init__(self): ...
+    def defer(
+        self, task_set, children, *, runnable, minimum_free: Callable[[], int],
+        excluded=(), active=None, required_memory=None, claimed=None, requeue=True,
+        pressure_reason=None, logger=logging.getLogger(__name__),
+        message='Admission deferred for task set %s: %s',
+    ) -> bool: ...
+    def task_limit(self, configured: int) -> int: ...
+    def http_workers(self) -> int: ...
+    def observe_http_cpu(
+        self, source: str, used: float, capacity: float, now: float,
+    ) -> float | None: ...
+    def sustained_http_limit(
+        self, limit: int | None, *, slow: int, now: float,
+    ) -> int | None: ...
+    def http_request_limit(self, workers: int, active: int) -> int | None: ...
+    def http_limit(self, workers: int, active: int) -> int | None: ...
+    def concurrency_limit(
+        self, ceiling: int, *, pressure: bool, now: float,
+        partial_pressure: bool = False, initial: int = 1,
+    ) -> int: ...
+    def additional_task_slots(
+        self, configured: int, active: int, observed_cost: int | None, *,
+        task_set_id: str | None = None, minimum_free: int = 0,
+        active_memory: int | None = None, initial: int = 1,
+    ) -> int: ...
+    def task_slot_decision(
+        self, configured: int, active: int, observed_cost: int | None, *,
+        task_set_id: str | None = None, minimum_free: int = 0,
+        active_memory: int | None = None, initial: int = 1,
+    ) -> tuple[int, str | None]: ...
+    def refill_slots(
+        self, configured: int, active: int, slots: int, *, now: float,
+        partial: bool = False, initial: int = 1,
+    ) -> tuple[int, int]: ...
+    @staticmethod
+    def slots_for_headroom(
+        configured: int, active: int, observed_cost: int | None, available: int, *,
+        active_memory: int | None = None,
+    ) -> int: ...
+    def http_memory_headroom(
+        self, *, minimum_free: int = 0, required_memory: int = 0,
+        gaps: dict[str, int] | None = None,
+    ) -> int: ...
+    def memory_headroom(
+        self, *, minimum_free: int = 0, required_memory: int = 0,
+        include_swap: bool = True, respect_high: bool = False,
+        reserve_fraction: float = 0, gaps: dict[str, int] | None = None,
+    ) -> int: ...
+    def process_tree_memory(self) -> int | None: ...
+    def sample_process_tree_memory(self) -> ProcessTreeMemorySample | None: ...
+    def observe_stalls(
+        self, source: str, total: int, avg10: float, sampled_at: float,
+        threshold: float,
+    ) -> bool: ...
+    def observe_cpu_throttling(
+        self, source: str, throttled: int, sampled_at: float, period_usec: int,
+    ) -> bool: ...
+    def resource_pressure(
+        self, *, required_memory: int | None = None, minimum_free: int = 0,
+        active_tasks: int | None = None,
+    ) -> str | None: ...
+```
+
 Share one instance across batches of work. [`TaskRunner`](#taskrunner) records the memory cost of completed jobs here. Before
 starting more jobs, the runner combines that estimate with current memory and CPU limits to decide how many can
 run together.
-
-`ResourceAdmission()`
 
 #### `ResourceAdmission.task_limit`
 
 Return a concurrency limit for the given setting. Use zero to let the worker choose a limit.
 
-`task_limit(configured: int) -> int`
-
 #### `ResourceAdmission.http_request_limit`
 
 Calculate a request limit for the current worker count and active requests. `None` leaves requests unrestricted.
 
-`http_request_limit(workers: int, active: int) -> int | None`
-
 #### `ResourceAdmission.additional_task_slots`
 
 Return the slot count from [`task_slot_decision()`](#resourceadmissiontask_slot_decision) when the caller only needs the remaining capacity.
-
-```text
-additional_task_slots(
-    configured, active, observed_cost, *, task_set_id=None, minimum_free=0,
-    active_memory=None, initial=1,
-)
-```
 
 #### `ResourceAdmission.task_slot_decision`
 
@@ -674,32 +922,34 @@ Return the number of additional tasks that can start and a reason when resources
 Supply memory estimates in bytes. The decision accounts for active tasks, free space reserved by
 `minimum_free` and recent pressure. Partial pressure can still allow one task to make progress.
 
-```text
-task_slot_decision(
-    configured, active, observed_cost, *, task_set_id=None, minimum_free=0,
-    active_memory=None, initial=1,
-)
-```
-
 #### `ResourceAdmission.process_tree_memory`
 
 Return memory use for this process and its descendants in bytes, or `None` when unavailable.
-
-`process_tree_memory() -> int | None`
 
 ### `AbortEvent`
 
 [`from django_abx_model_workers.runner import AbortEvent`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/runner.py#L18)
 
+```text
+class AbortEvent(Protocol):
+    user_initiated: bool
+    error: str
+    def __init__(self, *, user_initiated: bool, error: str): ...
+```
+
 The application’s abort event must inherit from `abxbus.BaseEvent` and accept `user_initiated`
 and `error`. Pass its class to [`TaskSetRunner`](#tasksetrunner). The worker and application services observe the same
 event instance, whether it came from a signal or another service.
 
-`AbortEvent(*, user_initiated: bool, error: str)`
-
 ### `TaskPolicy`
 
 [`from django_abx_model_workers.runner import TaskPolicy`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/runner.py#L30)
+
+```text
+class TaskPolicy(Protocol):
+    refill: asyncio.Event | None
+    def active(self, tracked: int, /) -> int: ...
+```
 
 Count active tasks with `active(tracked)`. An algorithm may supply an `asyncio.Event` as
 `refill` to wake the scheduler as soon as it can start more work.
@@ -707,6 +957,35 @@ Count active tasks with `active(tracked)`. An algorithm may supply an `asyncio.E
 ### `TaskRunner`
 
 [`from django_abx_model_workers.runner import TaskRunner`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/runner.py#L40)
+
+```text
+class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
+    def __init__(
+        self, admission: ResourceAdmission | None = None, *,
+        bus: EventBus | None = None,
+    ) -> None: ...
+    @property
+    def resource_deferred(self) -> bool: ...
+    def stopped(self, task_id: str) -> bool: ...
+    def wake(self) -> None: ...
+    async def on_TaskStopEvent(self, event: TaskStopEvent) -> None: ...
+    def other_slots(self) -> int: ...
+    async def heartbeat_active_leases(self) -> None: ...
+    async def admission_stopped(self) -> bool: ...
+    async def wait_for_resource_admission(self) -> bool: ...
+    async def refill(self) -> None: ...
+    async def start_task(
+        self, task_id: str, event: ExecutionEvent,
+    ) -> asyncio.Task[None] | None: ...
+    async def deliver(
+        self, event: ExecutionEvent, *, parent: BaseEvent | None = None,
+    ) -> None: ...
+    async def stop_tasks(self) -> None: ...
+    async def wait_for_tasks(
+        self, *, refill: Callable[[], Awaitable[None]] | None = None,
+        drain: bool = False,
+    ) -> bool: ...
+```
 
 Run independent application events concurrently. Each task ID stays in `tasks` until
 [`wait_for_tasks()`](#taskrunnerwait_for_tasks) collects its result. A newly created bus runs events in parallel.
@@ -745,8 +1024,6 @@ async def inspect_packages():
 asyncio.run(inspect_packages())
 ```
 
-`TaskRunner(admission=None, *, bus=None)`
-
 #### `TaskRunner.resource_deferred`
 
 True while the last admission decision deferred work because of resource pressure.
@@ -755,25 +1032,17 @@ True while the last admission decision deferred work because of resource pressur
 
 Return whether the runner recorded a [`TaskStopEvent`](#taskstopevent) for this ID. Collecting the result clears the request.
 
-`stopped(task_id: str) -> bool`
-
 #### `TaskRunner.wake`
 
 Wake the scheduler when a task finishes or a slot becomes available before completion.
-
-`wake() -> None`
 
 #### `TaskRunner.heartbeat_active_leases`
 
 Override this method to extend database reservations for tasks that are still running.
 
-`async heartbeat_active_leases() -> None`
-
 #### `TaskRunner.refill`
 
 Override this method to start more tasks when capacity becomes available.
-
-`async refill() -> None`
 
 #### `TaskRunner.start_task`
 
@@ -784,21 +1053,15 @@ Pass a `BaseEvent` directly, or an async context manager that yields one. The ru
 context inside the scheduled task so the task can be cancelled during setup. Yield `None` to
 skip dispatch if the row became ineligible. The scope stays open through handler completion.
 
-`async start_task(task_id: str, event: ExecutionEvent) -> asyncio.Task[None] | None`
-
 #### `TaskRunner.deliver`
 
 Emit one event, wait for its handlers and propagate their errors. With `parent`, the
 event becomes a child of that event. Without it, the runner starts a new root on its bus.
 
-`async deliver(event: ExecutionEvent, *, parent: BaseEvent | None = None) -> None`
-
 #### `TaskRunner.stop_tasks`
 
 Give active tasks up to five seconds to finish, then cancel and drain the rest.
 An abort skips the grace period. Draining never starts more work.
-
-`async stop_tasks() -> None`
 
 #### `TaskRunner.wait_for_tasks`
 
@@ -809,83 +1072,119 @@ Return `True` after a normal pass or `False` when draining or stopped. A task fa
 refills while siblings settle. A single failure propagates directly, multiple failures raise
 `ExceptionGroup`, and unexpected cancellation propagates as `CancelledError`.
 
-`async wait_for_tasks(*, refill=None, drain=False)`
-
 ### `read_checkpoint`
 
 [`from django_abx_model_workers.scanner import read_checkpoint`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scanner.py#L17)
 
-Load scan progress from JSON, returning an empty dictionary for a missing or invalid file.
+```text
+def read_checkpoint(path): ...
+```
 
-`read_checkpoint(path)`
+Load scan progress from JSON, returning an empty dictionary for a missing or invalid file.
 
 ### `save_checkpoint`
 
 [`from django_abx_model_workers.scanner import save_checkpoint`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scanner.py#L27)
 
-Write scan progress atomically, or remove the checkpoint when the supplied dictionary is empty.
+```text
+def save_checkpoint(path, completed): ...
+```
 
-`save_checkpoint(path, completed)`
+Write scan progress atomically, or remove the checkpoint when the supplied dictionary is empty.
 
 ### `Scanner`
 
 [`from django_abx_model_workers.scanner import Scanner`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scanner.py#L46)
 
+```text
+class Scanner[Config = object]:
+    def __init__(
+        self, checkpoint: Path | Callable[[], Path],
+        scans: Callable[[], Iterable[Scan]], *, interval: int = 1800,
+        budget: int = 20, settle_seconds: int = 3600,
+        admission: ResourceAdmission | None = None,
+        target: Callable[[], str | None] | None = None,
+        previous_jobs: Callable[[Iterable[str]], Iterable[Mapping[str, object]]] | None = None,
+        exited: str = 'exited', recent: RecentScan | None = None,
+        recent_key: str = 'recent', close: Callable[[], None] | None = None,
+        operation: Callable[[Config | None], AbstractContextManager] = nullcontext,
+        name: str = 'rescan', logger: logging.Logger = logging.getLogger(__name__),
+    ): ...
+    def start(self, config: Config | None = None, state=None, *, history=True): ...
+    def __call__(
+        self, listings: dict | None = None, *, config: Config | None = None,
+        state=None, history=True,
+    ) -> None: ...
+```
+
 Create one scanner per checkpoint file. Each pass gives your scan functions the previous state and a shared work
 budget. They update the state and report how much work they did. The scanner saves the new state as JSON so the
 next pass can continue where it stopped.
-
-```text
-Scanner(
-    checkpoint, scans, *, interval=1800, budget=20, settle_seconds=3600,
-    admission=None, target=None, previous_jobs=None, exited='exited',
-    recent=None, recent_key='recent', close=None, operation=nullcontext,
-    name='rescan', logger=logging.getLogger(__name__),
-)
-```
 
 #### `Scanner.start`
 
 Start a background scan unless the previous one is still running.
 
-`start(config: Config | None = None, state=None, *, history=True)`
-
 ### `notify_db_change`
 
 [`from django_abx_model_workers.scheduler import notify_db_change`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L19)
 
+```text
+def notify_db_change(channel: str) -> None: ...
+```
+
 Notify PostgreSQL listeners on `channel`. Inside a transaction the notification arrives on commit.
 SQLite workers detect changes to the database file automatically.
-
-`notify_db_change(channel: str) -> None`
 
 ### `wait_for_db_change`
 
 [`from django_abx_model_workers.scheduler import wait_for_db_change`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L30)
 
+```text
+def wait_for_db_change(
+    channel: str, active: Callable[[], bool], *, recent: bool = False,
+    timeout: float = 2,
+) -> None: ...
+```
+
 Wait up to `timeout` seconds while `active()` remains true. PostgreSQL listens on `channel`
 before rechecking the condition. On SQLite a change in `PRAGMA data_version` prompts a recheck.
-
-`wait_for_db_change(channel, active, *, recent=False, timeout=2)`
 
 ### `first_due_id`
 
 [`from django_abx_model_workers.scheduler import first_due_id`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L74)
 
+```text
+def first_due_id(
+    queryset: QuerySet, *, due: QuerySet | None = None,
+    ordering: tuple[str, ...] = ('retry_at', 'pk'), affinity=None,
+    matches: Callable[[str | None], bool] | None = None,
+    newest_first: bool = False,
+) -> Hashable | None: ...
+```
+
 Select the first eligible primary key, or `None`. The default order is earliest deadline first,
 then primary key. Use `newest_first=True` to reverse the ordering. With `affinity`, supply `matches`
 to skip jobs assigned to other machines. Claim the selected row before starting work.
 
-```text
-first_due_id(
-    queryset, *, due=None, ordering=('retry_at', 'pk'), affinity=None,
-    matches=None, newest_first=False,
-)
-```
-
 ### `run_pending`
 
 [`from django_abx_model_workers.scheduler import run_pending`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L119)
+
+```text
+def run_pending[Config](
+    run_next: Callable[[], bool], *, daemon: bool = False,
+    idle_seconds: float = 2.0, check_shutdown: Callable[[], None] | None = None,
+    read_only: Callable[[], bool] | None = None,
+    recover: Callable[[], object] | None = None,
+    scanner: Scanner[Config] | None = None, config: Config | None = None,
+    optimize: Callable[[], object] | None = None,
+    next_delay: Callable[[], float] | None = None,
+    wait: Callable[[datetime, float], None] | None = None,
+    operation: Callable[[], AbstractContextManager] = nullcontext,
+    logger: logging.Logger = logging.getLogger(__name__),
+) -> int: ...
+```
 
 Call `run_next()` until the queue is idle. Return `0` when drained or `1` if the database is
 read-only. Return a positive number of seconds from `next_delay()` to wait for deferred work before exiting.
@@ -893,46 +1192,53 @@ read-only. Return a positive number of seconds from `next_delay()` to wait for d
 Use `daemon=True` to keep checking for new work. In this mode `recover` runs every 30 seconds even on a
 busy queue. The scanner and database optimization run on idle passes. Pass a [`Scheduler`](#scheduler) to combine queues.
 
-```text
-run_pending(
-    run_next, *, daemon=False, idle_seconds=2.0, check_shutdown=None,
-    read_only=None, recover=None, scanner=None, config=None, optimize=None,
-    next_delay=None, wait=None, operation=nullcontext,
-    logger=logging.getLogger(__name__),
-)
-```
-
 ### `ModelQueue`
 
 [`from django_abx_model_workers.scheduler import ModelQueue`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L201)
 
+```text
+@dataclass
+class ModelQueue[Row: Model]:
+    model: type[Row]
+    process: Callable[[Row], bool]
+    select: Selector = first_due_id
+    owned: Callable[[Row], bool] | None = None
+    def run_id(self, pk, *, allowed: Callable[[], bool] | None = None) -> bool: ...
+    def run_due(
+        self, queryset: QuerySet[Row], *, allowed: Callable[[], bool] | None = None,
+        newest_first: bool = False,
+    ) -> bool: ...
+    def due(self, **scope) -> QuerySet[Row]: ...
+```
+
 Create one queue per model and handler. On each [`run_due()`](#modelqueuerun_due) call, the queue selects a due row and reloads it.
 Your handler must claim the row before doing work, save the outcome and return whether it handled the job.
-
-`ModelQueue(model, process, select=first_due_id, owned=None)`
 
 #### `ModelQueue.run_id`
 
 Reload the selected row and check `allowed()` before calling `process`. A deleted row, a handled
 job or a row recognized by `owned` returns `True` so the scheduler can select again.
 
-`run_id(pk, *, allowed: Callable[[], bool] | None = None) -> bool`
-
 #### `ModelQueue.run_due`
 
 Select one due job, reload it from the database and pass it to the handler if allowed.
-
-`run_due(queryset, *, allowed=None, newest_first=False)`
 
 #### `ModelQueue.due`
 
 Return rows whose retry time has arrived. Additional keyword arguments filter the queryset.
 
-`due(**scope) -> QuerySet[Row]`
-
 ### `Scheduler`
 
 [`from django_abx_model_workers.scheduler import Scheduler`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L236)
+
+```text
+@dataclass
+class Scheduler:
+    queues: Sequence[Callable[[], bool]]
+    before: Sequence[Callable[[], None]] = ()
+    idle: Sequence[Callable[[], object]] = ()
+    def __call__(self) -> bool: ...
+```
 
 Give [`run_pending()`](#run_pending) a list of queues in priority order. Each pass calls every `before` service,
 then stops at the first queue that reports work. The `idle` services run only when all queues return false.
@@ -952,86 +1258,131 @@ worker = Scheduler(queues=[run_next], before=[Periodic(60, [report_counts])])
 run_pending(worker, daemon=True)
 ```
 
-`Scheduler(queues, before=(), idle=())`
-
 ### `BackgroundJob`
 
 [`from django_abx_model_workers.scheduler import BackgroundJob`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L271)
 
+```text
+class BackgroundJob:
+    def __init__(self, name: str): ...
+    def start(
+        self, pending: Callable[[datetime | None], bool],
+        run: Callable[[datetime | None], None], after: Callable[[], None], *,
+        full: bool,
+    ): ...
+```
+
 Keep one instance per recurring job. Call [`start()`](#backgroundjobstart) on each pass. It checks for pending work since the previous
 start time, remembers the new start time and runs one batch in a thread. Calls during an active batch leave it
 running.
-
-`BackgroundJob(name: str)`
 
 #### `BackgroundJob.start`
 
 Start a thread if work is pending and the previous batch has finished. A full check passes `None` instead of the
 last start time.
 
-`start(pending, run, after, *, full)`
-
 ### `dispatch_schedules`
 
 [`from django_abx_model_workers.scheduler import dispatch_schedules`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L318)
 
+```text
+def dispatch_schedules(schedules: Callable[[], Iterable[Schedule]]) -> bool: ...
+```
+
 Check all schedules against one timestamp. Call `dispatch_if_due(now)` for each due entry.
 The result is always `False` so a scheduler can continue checking queues.
-
-`dispatch_schedules(schedules: Callable[[], Iterable[Schedule]]) -> bool`
 
 ### `Periodic`
 
 [`from django_abx_model_workers.scheduler import Periodic`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L330)
 
+```text
+@dataclass
+class Periodic:
+    interval: float
+    services: Sequence[Callable[[], object]]
+    last: float = float('-inf')
+    def __call__(self) -> bool: ...
+```
+
 Run the services immediately on the first call and then at most once per `interval` seconds.
 The scheduler drives the clock. Returning `False` lets other queues run on the same pass.
-
-`Periodic(interval, services, last=float('-inf'))`
 
 ### `Retention`
 
 [`from django_abx_model_workers.scheduler import Retention`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L354)
 
+```text
+@dataclass
+class Retention:
+    models: Sequence[type[Retained]]
+    batch_size: int = 100
+    cursors: dict = field(default_factory=dict)
+    def expire(self) -> None: ...
+    def repair(self) -> None: ...
+```
+
 Run bounded cleanup for models implementing `delete_expired()`. Schedule [`expire()`](#retentionexpire) during
 normal operation and [`repair()`](#retentionrepair) on idle passes to fill in missing deadlines.
-
-`Retention(models, batch_size=100, cursors=dict())`
 
 #### `Retention.expire`
 
 Delete up to `batch_size` expired rows per model using existing deadlines.
 
-`expire() -> None`
-
 #### `Retention.repair`
 
 Include rows with missing deadlines and continue from the previous pass’s cursor for each model.
-
-`repair() -> None`
 
 ### `BackgroundService`
 
 [`from django_abx_model_workers.scheduler import BackgroundService`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L378)
 
+```text
+@dataclass
+class BackgroundService:
+    job: BackgroundJob
+    interval: float
+    pending: Callable[[datetime | None], bool]
+    run: Callable[[datetime | None], None]
+    after: Callable[[], None]
+    before: Callable[[], None]
+    sweep: Callable[[], bool]
+    next_check: float = 0.0
+    def __call__(self, full: bool = False) -> bool: ...
+```
+
 Check a [`BackgroundJob`](#backgroundjob) at most once per `interval` seconds. Call with `full=True` to ignore
 the interval and include a sweep when the regular check finds no pending work.
-
-`BackgroundService(job, interval, pending, run, after, before, sweep, next_check=0.0)`
 
 ### `dispatch`
 
 [`from django_abx_model_workers.scheduler import dispatch`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/scheduler.py#L401)
 
+```text
+def dispatch[Row: Model](
+    row: Row, *, lock: AbstractContextManager[bool | None],
+    process: Callable[[Row], bool], fields: Sequence[str] | None = None,
+    reload: bool = False,
+) -> bool: ...
+```
+
 Enter the supplied lock, reload the row and return the result of `process(row)`. A lock yielding
 `False` or a row deleted before the refresh returns `False`. Pass `fields` to limit the refresh or
 `reload=True` to give the handler a new instance.
 
-`dispatch(row, *, lock, process, fields=None, reload=False)`
-
 ### `AdmissionOptions`
 
 [`from django_abx_model_workers.task_sets import AdmissionOptions`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/task_sets.py#L59)
+
+```text
+class AdmissionOptions(TypedDict, total=False):
+    excluded: Sequence[str]
+    active: int | None
+    required_memory: int | None
+    claimed: tuple[str, str, datetime] | None
+    requeue: bool
+    pressure_reason: str | None
+```
 
 Keyword arguments the runner can pass to [`TaskSetRunner.defer()`](#tasksetrunnerdefer). `excluded` lists tracked IDs,
 `active` counts occupied slots and `required_memory` is measured in bytes. `claimed` identifies a
@@ -1042,6 +1393,17 @@ reservation by ID, status and deadline. `requeue` allows a guarded return to the
 
 [`from django_abx_model_workers.task_sets import TaskLimits`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/task_sets.py#L74)
 
+```text
+class TaskLimits(TaskPolicy, Protocol):
+    initial: int
+    def update_limits(self, config: Any) -> None: ...
+    def capacity(self, tracked: int, window: int) -> tuple[int, int]: ...
+    async def first_batch[K](
+        self, ids: Sequence[K], slots: int,
+        pending: Callable[[Sequence[K | str], int], Awaitable[list[K]]], /,
+    ) -> Iterable[K]: ...
+```
+
 Set `runner.algorithm` to a policy with an initial slot count, a refill signal and three operations.
 `update_limits(config)` applies current settings. `capacity(tracked, window)` returns the active
 count and remaining room. `first_batch(ids, slots, pending)` chooses the first IDs asynchronously.
@@ -1049,6 +1411,88 @@ count and remaining room. `first_batch(ids, slots, pending)` chooses the first I
 ### `TaskSetRunner`
 
 [`from django_abx_model_workers.task_sets import TaskSetRunner`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/task_sets.py#L89)
+
+```text
+class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunner[Policy], ABC):
+    def __init__(
+        self, task_set: TaskSet, *, task_set_id: str, abort_event: type[AbortEvent],
+        admission: ResourceAdmission, slots: dict[str, int] | None = None,
+        bus: EventBus | None = None,
+    ): ...
+    async def enqueue(self, key: Key, /) -> None: ...
+    @abstractmethod
+    def task_set_event(self) -> ExecutionEvent: ...
+    @abstractmethod
+    def task_event(self, task_id: str) -> ExecutionEvent: ...
+    @abstractmethod
+    def pending(self, active: Sequence[Key | str], slots: int, /) -> list[Key]: ...
+    @abstractmethod
+    def limits(self, config: Config) -> tuple[int, int, int]: ...
+    @abstractmethod
+    def configuration(self) -> Config: ...
+    @abstractmethod
+    def defer(self, **kwargs: Unpack[AdmissionOptions]) -> bool: ...
+    def higher_priority(self, active: list[str]) -> bool: ...
+    def other_slots(self) -> int: ...
+    @classmethod
+    def start(
+        cls, create: Callable[[], Self], *, name: str,
+        operation: Callable[[], AbstractContextManager],
+        check_shutdown: Callable[[], None], retry_deferred: bool = False,
+    ) -> None: ...
+    def run_task_set(self) -> None: ...
+    async def run(self) -> None: ...
+    async def measure_initial_cost(self) -> None: ...
+    def interrupt_handlers(
+        self, interrupt: Callable[[], None], *, interactive: bool,
+    ) -> dict[signal.Signals, Callable[[], None]]: ...
+    @property
+    def user_aborted(self) -> bool: ...
+    def request_abort(self, *, user: bool = False, error: str = '') -> None: ...
+    async def on_abort(self, event: AbortEvent) -> None: ...
+    @property
+    def draining(self) -> bool: ...
+    @property
+    def prompting(self) -> bool: ...
+    async def interrupt_choice(self) -> Literal['abort', 'retry', 'skip']: ...
+    def choose_interrupt_action(self, choice: Literal['abort', 'retry', 'skip']) -> None: ...
+    def shutdown(self, sig: signal.Signals, *, daemon: bool) -> None: ...
+    async def cancelled(self) -> bool: ...
+    async def abort_requested(self) -> bool: ...
+    async def watch(
+        self, *, poll_interval: float = 1.0,
+        check: Callable[[list[str]], Awaitable[None]] | None = None,
+        interval: float = 60, error_message: str = 'Could not check active tasks',
+    ) -> bool: ...
+    async def admit_task(self) -> bool: ...
+    @asynccontextmanager
+    async def services(
+        self, *services: Coroutine[Any, Any, None],
+        watcher: Coroutine[Any, Any, None] | None = None,
+    ): ...
+    def active_ids(self) -> list[str]: ...
+    async def renew_task_set(self, until: datetime) -> None: ...
+    async def renew_task(self, key: str, until: datetime) -> bool | None: ...
+    async def stop_requested_tasks(self) -> None: ...
+    @staticmethod
+    def spare_task_set() -> Hashable | None: ...
+    @staticmethod
+    def run_spare(key: Hashable, /) -> None: ...
+    def execution_interrupted(self) -> bool: ...
+    async def admission_stopped(self, *, refresh_config: bool = False) -> bool: ...
+    async def wait_for_resource_admission(
+        self, *, claimed: tuple[str, str, datetime] | None = None,
+    ) -> bool: ...
+    async def heartbeat_active_leases(self) -> None: ...
+    async def admission_capacity(
+        self, config: Config,
+    ) -> tuple[list[str], int, str | None] | None: ...
+    async def refill(self) -> None: ...
+    async def run_batch(
+        self, event: BaseEvent, ids: Sequence[Key], config: Config, *,
+        explicit: bool, first: list[Key],
+    ) -> None: ...
+```
 
 Run one parent and its tasks on a dedicated abxbus. Give the runner the parent row,
 its stable `task_set_id`, your `abort_event` class and a [`ResourceAdmission`](#resourceadmission) instance.
@@ -1084,24 +1528,14 @@ TaskSetCleanupEvent
 TaskSetReleaseEvent
 ```
 
-```text
-TaskSetRunner(
-    task_set, *, task_set_id, abort_event, admission, slots=None, bus=None,
-)
-```
-
 #### `TaskSetRunner.enqueue`
 
 Check admission, convert the selected key to a string ID and schedule its application event.
-
-`async enqueue(key: Key, /) -> None`
 
 #### `TaskSetRunner.task_set_event`
 
 Return the parent application event after admission and startup. An async context manager
 can keep shared services alive for the whole execution or yield `None` if there is no work.
-
-`task_set_event() -> ExecutionEvent`
 
 #### `TaskSetRunner.task_event`
 
@@ -1109,33 +1543,23 @@ Return the event for one task ID, or an async context manager that yields it.
 Load per-task state inside the context when setup and final writes must share a lease.
 See [`TaskRunner.start_task()`](#taskrunnerstart_task) for duplicate IDs and skipped dispatch.
 
-`task_event(task_id: str) -> ExecutionEvent`
-
 #### `TaskSetRunner.pending`
 
 Return up to `slots` eligible task IDs in scheduling order. Exclude IDs in `active`.
 Return an empty list when no task is due. This synchronous method can query Django directly.
 
-`pending(active: Sequence[Key | str], slots: int, /) -> list[Key]`
-
 #### `TaskSetRunner.limits`
 
 Return the configured concurrency, minimum free memory in bytes and number of blocked slots, in that order.
-
-`limits(config: Config) -> tuple[int, int, int]`
 
 #### `TaskSetRunner.configuration`
 
 Load the settings used for the next admission decision. The runner reads them again when refilling the queue.
 
-`configuration() -> Config`
-
 #### `TaskSetRunner.defer`
 
 Return `True` when work must wait. If `requeue` is set, check the supplied claim before
 changing its retry deadline. Otherwise the foreground worker can wait while keeping its reservation.
-
-`defer(**kwargs: Unpack[AdmissionOptions]) -> bool`
 
 #### `TaskSetRunner.start`
 
@@ -1143,22 +1567,16 @@ Create and run a task set inside `operation()` with fresh Django connections.
 Check shutdown before constructing the runner. With `retry_deferred=True`, allow a recheck
 interval after a pressure deferral before returning to the caller.
 
-`start(create, *, name, operation, check_shutdown, retry_deferred=False)`
-
 #### `TaskSetRunner.run_task_set`
 
 Start the runner from synchronous code. When runners share a `slots` dictionary,
 reserve a slot for this task set and remove its entry on exit, including on failure.
-
-`run_task_set() -> None`
 
 #### `TaskSetRunner.run`
 
 Run one task set from an async caller. The runner owns the bus through shutdown.
 On failure it still attempts each cleanup step, raises the primary error and attaches
 later failures as notes. A user abort raises `KeyboardInterrupt` after cleanup.
-
-`async run() -> None`
 
 #### `TaskSetRunner.user_aborted`
 
@@ -1170,27 +1588,19 @@ Record and emit the application’s [`AbortEvent`](#abortevent) immediately. Use
 an operator’s choice or `error` to report a resource failure. With neither, an interrupted
 worker leaves publication to the next owner.
 
-`request_abort(*, user: bool = False, error: str = '') -> None`
-
 #### `TaskSetRunner.interrupt_choice`
 
 Wait for the terminal owner to supply `"abort"`, `"retry"` or `"skip"`. An external abort also ends the wait.
-
-`async interrupt_choice() -> Literal['abort', 'retry', 'skip']`
 
 #### `TaskSetRunner.choose_interrupt_action`
 
 Resolve the pending prompt. Choosing `"abort"` also requests a user abort.
 The application decides how to run a retry or skip the interrupted work.
 
-`choose_interrupt_action(choice: Literal['abort', 'retry', 'skip']) -> None`
-
 #### `TaskSetRunner.shutdown`
 
 Request an abort and cancel the running task so its cleanup can finish.
 A daemon signalled before startup exits with status `128 + signal number`.
-
-`shutdown(sig: signal.Signals, *, daemon: bool) -> None`
 
 #### `TaskSetRunner.watch`
 
@@ -1198,19 +1608,10 @@ Poll for cancellation and individual task stops. Return `True` when the caller n
 announce cancellation or `False` when an abort already reached the runner. An optional
 `check` receives the active IDs at the slower `interval`.
 
-```text
-async watch(
-    *, poll_interval=1.0, check=None, interval=60,
-    error_message='Could not check active tasks',
-)
-```
-
 #### `TaskSetRunner.admit_task`
 
 Return whether another task can start. Reuse the startup reservation once,
 then check pressure and stop requests before scheduling each additional task.
-
-`async admit_task() -> bool`
 
 #### `TaskSetRunner.services`
 
@@ -1218,67 +1619,47 @@ Run background coroutines inside `async with runner.services(...)`. The context 
 their tasks, cancels all of them on exit and waits for shutdown. Supply a cancellation
 `watcher` to share one database poll across the running tasks.
 
-`async services(*services, watcher=None)`
-
 #### `TaskSetRunner.active_ids`
 
 Return the tracked IDs that are still running and have no recorded stop request.
 
-`active_ids() -> list[str]`
-
 #### `TaskSetRunner.renew_task_set`
 
 Override to extend the parent’s lease to `until`. Check the stored owner before writing.
-
-`async renew_task_set(until: datetime) -> None`
 
 #### `TaskSetRunner.renew_task`
 
 Extend one task’s lease to `until`. Return `False` on lost ownership. The runner checks
 for explicit stop requests before issuing [`TaskStopEvent`](#taskstopevent) with `reason="ownership"`.
 
-`async renew_task(key: str, until: datetime) -> bool | None`
-
 #### `TaskSetRunner.stop_requested_tasks`
 
 Override to read external stop requests and emit [`TaskStopEvent`](#taskstopevent) for affected IDs.
-
-`async stop_requested_tasks() -> None`
 
 #### `TaskSetRunner.execution_interrupted`
 
 Check whether the process lost ownership or stopped without a user decision or reported error.
 An interrupted execution must leave durable results to its successor.
 
-`execution_interrupted() -> bool`
-
 #### `TaskSetRunner.wait_for_resource_admission`
 
 Wait for capacity while keeping the foreground claim. With `requeue_on_pressure`,
 pass the claim to [`defer()`](#tasksetrunnerdefer) and return `False` on deferral so another job can run.
-
-`async wait_for_resource_admission(*, claimed=None)`
 
 #### `TaskSetRunner.heartbeat_active_leases`
 
 Renew the parent and unfinished tasks at most once every ten seconds.
 The process claim has a separate heartbeat through [`renew_process_claim()`](#renew_process_claim).
 
-`async heartbeat_active_leases() -> None`
-
 #### `TaskSetRunner.admission_capacity`
 
 Return tracked IDs, the number of available slots and a pressure reason if present.
 A result of `None` means a task finished during sampling and its result needs collecting first.
 
-`async admission_capacity(config: Config) -> tuple[list[str], int, str | None] | None`
-
 #### `TaskSetRunner.refill`
 
 Refresh limits, check for higher priority work, and request only as many IDs as fit.
 Already admitted tasks can finish when another task set takes priority.
-
-`async refill() -> None`
 
 #### `TaskSetRunner.run_batch`
 
@@ -1289,11 +1670,21 @@ batch and [`pending()`](#tasksetrunnerpending) can supply newly discovered tasks
 Pass an already reserved first task in `first`, or an empty list. A reserved task uses
 the startup slot. Stopping admission still lets the runner collect outstanding work.
 
-`async run_batch(event, ids, config, *, explicit, first)`
-
 ### `WorkerViews`
 
 [`from django_abx_model_workers.views import WorkerViews`](https://github.com/ArchiveBox/django-abx-model-workers/blob/main/django_abx_model_workers/views.py#L93)
+
+```text
+class WorkerViews:
+    def __init__(
+        self, *,
+        protect: Callable[[Callable[..., HttpResponse]], Callable[..., HttpResponse]],
+        logs: Path, parse_date: Callable[[object], datetime | None],
+        source: WorkerSource, process_url: Callable[[str], str],
+        log_url: Callable[[str], str],
+    ): ...
+    def format_parsed_datetime(self, value: object) -> str: ...
+```
 
 Install the `admin` extra and [register the four views](https://github.com/ArchiveBox/ArchiveBox/blob/dev/archivebox/config/views.py)
 with [django-admin-data-views](https://pypi.org/project/django-admin-data-views/). Supply a log directory
@@ -1301,5 +1692,3 @@ and a source implementing `workers()` and `worker(key, *, max_bytes)`, such as t
 [Supervisor integration](https://github.com/ArchiveBox/django-supervisord-takeover).
 
 The `protect` decorator checks access before each request reads worker state, process records or log files.
-
-`WorkerViews(*, protect, logs, parse_date, source, process_url, log_url)`

@@ -6,7 +6,6 @@ import os
 from abc import ABC, abstractmethod
 from typing import Any
 
-from .memory_observer import MemoryObserver
 from .resource_admission import RESOURCE_RECHECK_SECONDS, ResourceAdmission
 
 
@@ -15,8 +14,6 @@ class WorkerApplication(ABC):
     samples available resources and adjusts the application’s request limit while it runs. At shutdown it stops
     sampling and calls `shutdown()`.
     """
-
-    observer = MemoryObserver
 
     @staticmethod
     @abstractmethod
@@ -61,7 +58,6 @@ class WorkerApplication(ABC):
         self.application = await asyncio.to_thread(self.load)
         self.workers = max(1, int(os.environ.get("WEB_CONCURRENCY", "1")))
         await self.update_request_limit()
-        observer = self.observer().start()
         shutdown = asyncio.create_task(receive())
         try:
             await send({"type": "lifespan.startup.complete"})
@@ -78,10 +74,5 @@ class WorkerApplication(ABC):
         finally:
             shutdown.cancel()
             await asyncio.gather(shutdown, return_exceptions=True)
-            stopped = await asyncio.to_thread(observer.stop)
-            logging.getLogger("uvicorn.error").log(
-                logging.INFO if stopped else logging.WARNING,
-                "worker_memory_stopped" if stopped else "worker_memory_stop_pending",
-            )
             await asyncio.to_thread(self.shutdown)
         await send({"type": "lifespan.shutdown.complete"})

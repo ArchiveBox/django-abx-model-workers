@@ -1,30 +1,11 @@
-"""Bounded aggregate ASGI activity, not attribution of process allocations."""
+"""Track ASGI requests from arrival through cleanup."""
 
-import re
 import threading
 from time import monotonic
 from weakref import ref
 
 _STAGES = ("pending", "response_started", "body_started", "finishing")
 _REQUEST_SAMPLE_LIMIT = 64
-_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
-_VIEW_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,120}")
-
-
-def _known_actor(attributes):
-    for key in ("_cached_user", "_acached_user", "user"):
-        user = attributes.get(key)
-        if user is None:
-            continue
-        # Reading through SimpleLazyObject would trigger session auth. Inspect
-        # only concrete in-memory values; no lazy attributes, sessions or tokens.
-        try:
-            value = object.__getattribute__(user, "__dict__").get("id")
-        except AttributeError:
-            continue
-        if type(value) is int and 0 < value < 2**63:
-            return value
-    return None
 
 
 class RequestActivity:
@@ -78,29 +59,6 @@ class RequestActivity:
                     return
                 del self.requests[replace]
             self.requests[activity] = ref(request)
-
-    def sampled_requests(self):
-        # Return bounded scalar route information for existing RSS warnings only.
-        with self.lock:
-            entries = [(weak_request, activity.family, activity.stage) for activity, weak_request in self.requests.items()]
-        result = []
-        for weak_request, family, stage in entries:
-            request = weak_request()
-            if request is None:
-                continue
-            attrs = vars(request)
-            view = attrs.get("resolver_match")
-            name = view.view_name if view is not None else ""
-            method = attrs.get("method")
-            result.append(
-                {
-                    "route": name if isinstance(name, str) and _VIEW_NAME.fullmatch(name) else family,
-                    "method": method if method in _METHODS else "other",
-                    "stage": stage,
-                    "actor": _known_actor(attrs),
-                },
-            )
-        return result
 
     def slow_pending_requests(self, now) -> int:
         # Count connected requests still waiting a second for their first headers.
@@ -177,8 +135,6 @@ class _Activity:
 class RequestActivityObserver:
     # Observe until application cleanup finishes, including suspended streams.
     #
-    # No per-request logs, body inspection or extra receive calls. The memory
-    # observer reads counters and a capped weak sample only when reporting growth.
     # Stages describe ASGI messages, not proof that bytes reached a client.
 
     def __init__(self, application, observer):

@@ -130,7 +130,7 @@ run_pending(worker, daemon=True)
 
 - **Workers** · Check state, process ID, uptime, command and exit status. Open a worker for its configuration and recent output.
 - **Logs** · Browse files by date, see the latest message from each and open a file to read recent lines.
-- **Web requests** · [WorkerApplication](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/asgi.py) adjusts the ASGI request limit as available resources change. [RequestActivity](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/request_activity.py) tracks requests by group from arrival through cleanup.
+- **Web requests** · [WorkerApplication](https://github.com/ArchiveBox/django-model-workers/blob/main/django_model_workers/asgi.py) adjusts the ASGI request limit as available resources change.
 
 ### `JobQueue`
 

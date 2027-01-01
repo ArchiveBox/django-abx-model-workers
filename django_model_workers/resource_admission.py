@@ -210,9 +210,10 @@ class ResourceAdmission:
     read_pressure: Callable[[Path, str], tuple[int, float]] | None = None
     minimum_free: Callable[[], int] = staticmethod(int)
 
-    @staticmethod
-    def slow_pending_requests(now) -> int:
-        return 0
+    def slow_pending_requests(self, now: float) -> int:
+        # The worker samples off the event loop. Copy timestamps before
+        # iterating so a completed request can leave concurrently.
+        return sum(now - start >= 1 for start in self.pending.copy().values())
 
     @staticmethod
     def cpu_capacity() -> float:
@@ -229,6 +230,7 @@ class ResourceAdmission:
         self._scoped_cpu_stalled: bool | None = None
         self._scoped_cpu_waiting = False
         self._cpu_quota_throttling = False
+        self.pending: dict[int, float] = {}
         self.http_sample: dict | None = None
         self._http_pressure_since: float | None = None
         self._last_http_sample: float | None = None

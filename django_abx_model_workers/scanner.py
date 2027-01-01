@@ -40,6 +40,8 @@ type Scan = Callable[[dict[str, Any], int, dict | None], int]
 
 
 class RecentScan(Protocol):
+    """Check recent changes before a full scan. Return the amount of the shared scan budget used."""
+
     def __call__(self, config: object, scanner: dict, history: dict | None = None, /) -> int: ...
 
 

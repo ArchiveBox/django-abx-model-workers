@@ -194,6 +194,8 @@ def run_pending[Config](
 
 
 class Selector(Protocol):
+    """Select a primary key for `ModelQueue`, or return `None` when the queryset has no eligible job."""
+
     def __call__(self, queryset: QuerySet, *, newest_first: bool = False) -> Hashable | None: ...
 
 
@@ -311,6 +313,8 @@ class BackgroundJob:
 
 
 class Schedule(Protocol):
+    """Check and dispatch a schedule against the same timestamp. Recheck eligibility at dispatch if several workers can run it."""
+
     def is_due(self, now: datetime, /) -> bool: ...
     def dispatch_if_due(self, now: datetime, /) -> None: ...
 
@@ -346,6 +350,8 @@ class Periodic:
 
 
 class Retained(Protocol):
+    """Implement batch deletion for `Retention`. During repair, use the supplied cursors to resume checking missing deadlines."""
+
     @classmethod
     def delete_expired(cls, *, batch_size: int, backfill_missing: bool, backfill_cursors: dict = ...) -> object: ...
 

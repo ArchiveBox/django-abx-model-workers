@@ -14,6 +14,8 @@ from django.utils import timezone
 
 
 class JobQuery(Protocol):
+    """Supply a queryset of jobs matching the requested types, states and ownership scope for `JobQueue`."""
+
     def __call__(
         self,
         kinds: tuple[str, ...],
@@ -26,6 +28,8 @@ class JobQuery(Protocol):
 
 
 class Process(Protocol):
+    """Expose the process output field used by `JobQueue.report()` to publish a progress sample on claim renewal."""
+
     stdout: str
 
 

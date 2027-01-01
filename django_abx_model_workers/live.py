@@ -18,6 +18,8 @@ from django_live_progress.views import cached_counts
 
 
 class RunnerStatus(NamedTuple):
+    """Report the local machine and PID when available. `running` also covers a live worker on another machine."""
+
     machine_id: UUID | str | int | None
     pid: int | None
     running: bool
@@ -60,6 +62,8 @@ def runner_status(
 
 
 class QueueStatus(NamedTuple):
+    """Read the waiting and active counts returned by `queue_status()` for the selected tasks."""
+
     queued: int
     active: int
 
@@ -115,6 +119,8 @@ class WorkerStatus:
 
 
 class ResourceSample(TypedDict):
+    """A resource reading with memory in bytes, CPU usage as a percentage and the limits in effect at sampling time."""
+
     sampled_at: float
     ram_bytes: int
     cpu_percent: float
@@ -122,12 +128,16 @@ class ResourceSample(TypedDict):
 
 
 class Config(Protocol):
+    """Supply the named resource settings read by `ResourceUsage` through item lookup."""
+
     # Validated settings objects can provide named values without supporting
     # iteration or the rest of the Mapping interface.
     def __getitem__(self, key: str, /) -> object: ...
 
 
 class Subprocess(Protocol):
+    """Expose the process ID and exit code to `ResourceUsage`. A running process has a `None` return code."""
+
     @property
     def pid(self) -> int: ...
     @property

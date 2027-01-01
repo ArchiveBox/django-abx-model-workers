@@ -34,6 +34,7 @@ def task_pressure(reason: str | None, *, active: int, io_full_percent: float) ->
     # CPU "some" means at least one runnable task waited. Shared services
     # can keep it high even when the runner is idle. It constrains parallel
     # work, while quota exhaustion and combined pressure still stop starts.
+    """Return the pressure reason that blocks another task, or `None` when the current load permits admission."""
     if reason == "cpu stalls" and active == 0:
         return None
     # HTTP traffic shares the task cgroup. It can keep PSI above the parallel
@@ -48,12 +49,14 @@ def task_pressure(reason: str | None, *, active: int, io_full_percent: float) ->
 def task_memory_requirement(observed_cost: int, *, active: bool) -> int:
     # An idle runner must be able to measure cheaper work; otherwise the
     # task that set an old peak can prevent the estimate from ever falling.
+    """Estimate the extra bytes needed for a task. An idle worker caps its estimate so a cheaper task can establish a new sample."""
     return observed_cost if active else min(observed_cost, IDLE_TASK_HEADROOM_BYTES)
 
 
 def zfs_arc_reclaimable_bytes(meminfo: dict[str, int], arc: dict[str, int], pc_percent: int) -> int:
-    # Estimate clean ZFS data outside Linux MemAvailable, in bytes.
-    # A container can see a virtualized meminfo alongside host-wide ARC stats.
+    """Estimate clean ZFS data outside Linux MemAvailable, in bytes.
+    A container can see a virtualized meminfo alongside host-wide ARC stats.
+    """
     if meminfo["MemTotal"] != arc["memory_all_bytes"]:
         return 0
     # Follow OpenZFS arc_evictable_memory() in module/os/linux/zfs/arc_os.c.
@@ -68,7 +71,7 @@ def zfs_arc_reclaimable_bytes(meminfo: dict[str, int], arc: dict[str, int], pc_p
 
 
 def zram_swap_identifiers(sys_block: Path = Path("/sys/block")) -> set[str]:
-    # Return zram block names and major:minor IDs known to sysfs.
+    """Return zram block names and major:minor IDs known to sysfs."""
     identifiers = set()
     for device in sys_block.glob("zram*"):
         if ZRAM_DEVICE_NAME.fullmatch(device.name):
@@ -81,7 +84,7 @@ def zram_swap_identifiers(sys_block: Path = Path("/sys/block")) -> set[str]:
 
 
 def swap_source_identifiers(filename: str) -> set[str]:
-    # Identify a swap source by its visible name and, for block devices, ID.
+    """Identify a swap source by its visible name and, for block devices, ID."""
     identifiers = {Path(filename).name}
     try:
         source = os.stat(filename)
@@ -93,7 +96,7 @@ def swap_source_identifiers(filename: str) -> set[str]:
 
 
 def disk_backed_swap_free_bytes(swaps: str, zram_identifiers: set[str]) -> int:
-    # Sum free active swap except zram, whose capacity is already backed by RAM.
+    """Sum free active swap except zram, whose capacity is already backed by RAM."""
     lines = swaps.splitlines()
     free_kib = 0
     for line in lines[1:]:  # /proc/swaps starts with a column header
@@ -112,7 +115,7 @@ def disk_backed_swap_free_bytes(swaps: str, zram_identifiers: set[str]) -> int:
 
 
 def host_swap_free_bytes(meminfo_swap_free: int) -> int:
-    # Use only independently backed swap as extra capacity on Linux.
+    """Use only independently backed swap as extra capacity on Linux."""
     if not sys.platform.startswith("linux"):
         try:
             return psutil.swap_memory().free
@@ -180,6 +183,8 @@ def _cgroup_available_memory_bytes(
 
 
 class ProcessTreeMemorySample(NamedTuple):
+    """A process tree reading with proportional memory, swap and the resident bytes counted where proportional usage was unavailable."""
+
     finished_unix_ns: int
     pss_bytes: int
     swap_bytes: int

@@ -35,6 +35,7 @@ from .runner import AbortEvent, ExecutionEvent, TaskPolicy, TaskRunner
 
 
 def run_in_thread(run: Callable[[], None], *, name: str) -> None:
+    """Run directly on the main thread or use a new thread with the caller’s context. Wait for completion and propagate errors."""
     if threading.current_thread() is threading.main_thread():
         run()
         return

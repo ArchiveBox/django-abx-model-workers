@@ -25,6 +25,7 @@ def _read_text_tail(path: Path, max_bytes: int = LOG_DETAIL_TAIL_BYTES) -> str:
 
 
 def obj_to_yaml(obj: Any, indent: int = 0) -> str:
+    """Format a worker configuration for display on its detail page."""
     indent_str = "  " * indent
     if indent == 0:
         indent_str = "\n"  # put extra newline between top-level entries
@@ -67,6 +68,8 @@ def obj_to_yaml(obj: Any, indent: int = 0) -> str:
 
 
 class WorkerInfo(Protocol):
+    """Supply the status, identity, command and recent output displayed by `WorkerViews` for a worker."""
+
     name: str
     process_type: str
     state: str
@@ -84,6 +87,10 @@ class WorkerInfo(Protocol):
 
 
 class WorkerSource(Protocol):
+    """Provide the worker list and individual log lookups for `WorkerViews`. Return `None` when the manager
+    is unavailable or the requested key is unknown. Limit the returned log excerpt to `max_bytes`.
+    """
+
     manager: str
 
     def workers(self) -> Sequence[WorkerInfo] | None: ...

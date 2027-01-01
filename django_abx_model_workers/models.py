@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 
 class DefaultStatusChoices(models.TextChoices):
+    """The four default states of `ModelWithQueue`. Use `ModelWithQueue.extend_choices()` to add application states."""
+
     QUEUED = "queued", "Queued"
     STARTED = "started", "Started"
     PAUSED = "paused", "Paused"

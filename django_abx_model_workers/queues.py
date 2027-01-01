@@ -256,6 +256,7 @@ def live_machines(
 ) -> QuerySet:
     # Remote PIDs are meaningful only to their own host. A recent database
     # heartbeat distinguishes active workers from stale process rows.
+    """Return machines with a related worker whose database heartbeat is newer than the supplied interval in seconds."""
     runners = workers.filter(modified_at__gt=Now() - timedelta(seconds=seconds), **{relation: OuterRef("pk")})
     return machines.filter(Exists(runners))
 

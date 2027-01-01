@@ -307,7 +307,7 @@ class ResourceAdmission:
         return True
 
     def task_limit(self, configured: int) -> int:
-        # Return a concurrency limit for the given setting. Use zero to let the worker choose a limit.
+        """Return a concurrency limit for the given setting. Use zero to let the worker choose a limit."""
         cpus = max(1, math.ceil(self.cpu_capacity()))
         # CPU quota bounds parallel work; measured memory admission is done
         # only after the first complete task establishes its actual cost.
@@ -342,6 +342,7 @@ class ResourceAdmission:
         return limit if now - self._http_pressure_since >= 10 else None
 
     def http_request_limit(self, workers: int, active: int) -> int | None:
+        """Calculate a request limit for the current worker count and active requests. `None` leaves requests unrestricted."""
         budget = self.http_limit(workers, active)
         assert self.http_sample is not None
         now = self.http_sample["sampled_at"]
@@ -469,6 +470,7 @@ class ResourceAdmission:
         active_memory: int | None = None,
         initial: int = 1,
     ) -> int:
+        """Return the slot count from `task_slot_decision()` when the caller only needs the remaining capacity."""
         slots, _ = self.task_slot_decision(
             configured,
             active,
@@ -493,6 +495,10 @@ class ResourceAdmission:
     ) -> tuple[int, str | None]:
         # Partial pressure permits one task. Keep the actual sample for
         # diagnostics even when it only blocks the parallel slots.
+        """Return the number of additional tasks that can start and a reason when resources prevent admission.
+        Supply memory estimates in bytes. The decision accounts for active tasks, free space reserved by
+        `minimum_free` and recent pressure. Partial pressure can still allow one task to make progress.
+        """
         measured = self.resource_pressure()
         io_full_percent = self._pressure_percent.get("io", 100)
         pressure = task_pressure(measured, active=active, io_full_percent=io_full_percent)
@@ -680,6 +686,7 @@ class ResourceAdmission:
         return max(0, available)
 
     def process_tree_memory(self) -> int | None:
+        """Return memory use for this process and its descendants in bytes, or `None` when unavailable."""
         sample = self.sample_process_tree_memory()
         return sample.total_bytes if sample is not None else None
 

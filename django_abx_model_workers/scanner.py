@@ -15,7 +15,7 @@ from .resource_admission import ResourceAdmission
 
 
 def read_checkpoint(path):
-    # Load scan progress from JSON, returning an empty dictionary for a missing or invalid file.
+    """Load scan progress from JSON, returning an empty dictionary for a missing or invalid file."""
     try:
         data = json.loads(path.read_bytes())
         return data if isinstance(data, dict) else {}
@@ -25,7 +25,7 @@ def read_checkpoint(path):
 
 
 def save_checkpoint(path, completed):
-    # Write scan progress atomically, or remove the checkpoint when the supplied dictionary is empty.
+    """Write scan progress atomically, or remove the checkpoint when the supplied dictionary is empty."""
     from atomicwrites import atomic_write
 
     if not completed:

@@ -16,6 +16,11 @@ type ExecutionEvent = BaseEvent | AbstractAsyncContextManager[BaseEvent | None]
 
 
 class AbortEvent(Protocol):
+    """The application’s abort event must inherit from `abxbus.BaseEvent` and accept `user_initiated`
+    and `error`. Pass its class to `TaskSetRunner`. The worker and application services observe the same
+    event instance, whether it came from a signal or another service.
+    """
+
     user_initiated: bool
     error: str
 
@@ -23,14 +28,52 @@ class AbortEvent(Protocol):
 
 
 class TaskPolicy(Protocol):
+    """Count active tasks with `active(tracked)`. An algorithm may supply an `asyncio.Event` as
+    `refill` to wake the scheduler as soon as it can start more work.
+    """
+
     refill: asyncio.Event | None
 
     def active(self, tracked: int, /) -> int: ...
 
 
 class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
-    """Create one runner for a batch of asynchronous jobs. `start_task()` records each running task by ID.
-    `wait_for_tasks()` removes finished tasks and calls your `refill()` method when there is room for more work.
+    """Run independent application events concurrently. Each task ID stays in `tasks` until
+    `wait_for_tasks()` collects its result. A newly created bus runs events in parallel.
+
+    Register handlers before starting work. Awaiting `start_task()` returns the scheduled task,
+    so a loop can start several jobs before waiting for their results.
+
+    ```python
+    import asyncio
+    from importlib.metadata import distribution
+
+    from abxbus import BaseEvent
+    from django_abx_model_workers.runner import TaskRunner
+
+
+    class PackageEvent(BaseEvent):
+        name: str
+
+
+    async def inspect_package(event: PackageEvent):
+        package = await asyncio.to_thread(distribution, event.name)
+        print(event.name, package.version, len(package.files or ()))
+
+
+    async def inspect_packages():
+        runner = TaskRunner()
+        runner.bus.on(PackageEvent, inspect_package)
+        try:
+            for name in ("Django", "asgiref", "sqlparse"):
+                await runner.start_task(name, PackageEvent(name=name))
+            await runner.wait_for_tasks()
+        finally:
+            await runner.bus.destroy()
+
+
+    asyncio.run(inspect_packages())
+    ```
     """
 
     logger = logging.getLogger(__name__)
@@ -60,14 +103,17 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
 
     @property
     def resource_deferred(self) -> bool:
+        """True while the last admission decision deferred work because of resource pressure."""
         return isinstance(self._admission, TaskSetDeferredEvent) and self._admission.reason == "pressure"
 
     def stopped(self, task_id: str) -> bool:
+        """Return whether the runner recorded a `TaskStopEvent` for this ID. Collecting the result clears the request."""
         return task_id in self._stops
 
     def wake(self) -> None:
         # Capacity can change before a task finishes. Use one signal for
         # both paths so no per-iteration waiter has to be spawned or cancelled.
+        """Wake the scheduler when a task finishes or a slot becomes available before completion."""
         signal = self.algorithm.refill if self.algorithm else None
         (signal or self._wake).set()
 
@@ -82,7 +128,6 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
     def other_slots(self) -> int:
         return 0
 
-    # api: ignore
     async def heartbeat_active_leases(self) -> None:
         """Override this method to extend database reservations for tasks that are still running."""
 
@@ -92,13 +137,19 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
     async def wait_for_resource_admission(self) -> bool:
         return not self.resource_deferred
 
-    # api: ignore
     async def refill(self) -> None:
         """Override this method to start more tasks when capacity becomes available."""
 
     async def start_task(self, task_id: str, event: ExecutionEvent) -> asyncio.Task[None] | None:
         # Completed entries still own their result until the scheduler consumes
         # it. Replacing one here could silently lose a failure.
+        """Schedule the application event and return its asyncio task. A duplicate ID returns `None`,
+        even if the earlier task finished but its result is still waiting to be collected.
+
+        Pass a `BaseEvent` directly, or an async context manager that yields one. The runner enters the
+        context inside the scheduled task so the task can be cancelled during setup. Yield `None` to
+        skip dispatch if the row became ineligible. The scope stays open through handler completion.
+        """
         if task_id in self.tasks:
             return None
         # Admission already sampled the active tree for the entire batch.
@@ -119,6 +170,9 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         return task
 
     async def deliver(self, event: ExecutionEvent, *, parent: BaseEvent | None = None) -> None:
+        """Emit one event, wait for its handlers and propagate their errors. With `parent`, the
+        event becomes a child of that event. Without it, the runner starts a new root on its bus.
+        """
         async with nullcontext(event) if isinstance(event, BaseEvent) else event as request:
             if request is not None:
                 await (parent or self.bus).emit(request).now()
@@ -131,6 +185,9 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
             self.wake()
 
     async def stop_tasks(self) -> None:
+        """Give active tasks up to five seconds to finish, then cancel and drain the rest.
+        An abort skips the grace period. Draining never starts more work.
+        """
         if not self.tasks:
             return
         if self._abort is None:
@@ -141,7 +198,13 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         await self.wait_for_tasks(drain=True)
 
     async def wait_for_tasks(self, *, refill: Callable[[], Awaitable[None]] | None = None, drain: bool = False) -> bool:
-        """Settle each admitted task once, including work that finished before the first wait."""
+        """Collect finished tasks, renew active leases and call `refill()` as capacity changes.
+        Pass a custom `refill` to limit the next selection, or `drain=True` to finish only tracked work.
+
+        Return `True` after a normal pass or `False` when draining or stopped. A task failure stops
+        refills while siblings settle. A single failure propagates directly, multiple failures raise
+        `ExceptionGroup`, and unexpected cancellation propagates as `CancelledError`.
+        """
         errors: list[Exception] = []
         cancelled = None
         stopped = drain

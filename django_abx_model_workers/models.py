@@ -69,7 +69,7 @@ class ModelWithQueue(models.Model):
 
     @classmethod
     def status_counts(cls, queryset: models.QuerySet | None = None, statuses: Iterable[str] | None = None) -> dict[str, int]:
-        # Count jobs by status. Pass a queryset to count only a subset, or provide the statuses you want to display.
+        """Count jobs by status. Pass a queryset to count only a subset, or provide the statuses you want to display."""
         qs = queryset if queryset is not None else cls.objects.all()
         return {status: qs.filter(status=status).count() for status in (statuses or cls.StatusChoices.values)}
 
@@ -137,17 +137,20 @@ class ModelWithQueue(models.Model):
         super().save(*args, **kwargs)
 
     def bump_retry_at(self, seconds: int = 10) -> None:
+        """Move this instance’s retry time forward from now by `seconds`. Save the change explicitly."""
         self.retry_at = timezone.now() + timedelta(seconds=seconds)
 
     @property
     def is_paused(self) -> bool:
-        # Return whether the job currently has the paused status.
+        """Return whether the job currently has the paused status."""
         paused_state = getattr(self.StatusChoices, "PAUSED", None)
         return paused_state is not None and self.status == paused_state
 
     def safe_update(self, update_fields: dict[str, Any], *, refresh: bool = True, extra_filter: dict[str, Any] | None = None) -> bool:
-        # Write the supplied fields in one database update. Pass `extra_filter` to require a particular previous state.
-        # Return whether one row changed.
+        """Write fields in one update guarded by the primary key and any `extra_filter` conditions.
+        The method sets `modified_at` unless supplied. By default it reloads the row even if the guard failed.
+        A return value of `False` means the row was deleted or no longer matches.
+        """
         values = dict(update_fields)
         values.setdefault("modified_at", timezone.now())
         queryset = type(self).objects.filter(pk=self.pk)
@@ -207,8 +210,11 @@ class ModelWithQueue(models.Model):
         return True
 
     def update_and_requeue(self, *, refresh: bool = True, **kwargs: Any) -> bool:
-        """Save changes only if the stored retry deadline still matches this row. Pass `retry_at=None` to finish or a
-        future time to retry. A failed update returns `False`.
+        """Save changes only while the database still holds the loaded `retry_at`. A return value of `False`
+        means this attempt could not publish its result. Stop writing and let the current owner proceed.
+
+        Supply a future `retry_at` to schedule a retry, or `retry_at=None` to take the row out of the queue.
+        Pass the new `status` in the same call when the job changes state.
         """
         return self.safe_update(dict(kwargs), refresh=refresh, extra_filter={"retry_at": self.retry_at})
 
@@ -219,6 +225,9 @@ class ModelWithQueue(models.Model):
 
     @classmethod
     def claim_for_worker(cls, obj: "ModelWithQueue", lock_seconds: int = ACTIVE_STATE_LEASE_SECONDS) -> bool:
+        """Reserve `obj` only if its stored deadline is due and still matches the loaded value. On success,
+        update `retry_at` and `modified_at` in the database and on the instance. The status stays unchanged.
+        """
         now = timezone.now()
         lock_until = now + timedelta(seconds=lock_seconds)
         updated = cls.objects.filter(pk=obj.pk, retry_at=obj.retry_at, retry_at__lte=now).update(
@@ -244,6 +253,7 @@ class ModelWithQueue(models.Model):
 
     @classmethod
     def extend_choices(cls, base_choices: type[models.TextChoices]):
+        """Decorate a Django `TextChoices` class to combine its states with the supplied base choices."""
         assert issubclass(base_choices, models.TextChoices)
 
         def wrapper(extra_choices: type[models.TextChoices]) -> type[models.TextChoices]:

@@ -57,6 +57,12 @@ def run_in_thread(run: Callable[[], None], *, name: str) -> None:
 
 
 class AdmissionOptions(TypedDict, total=False):
+    """Keyword arguments the runner can pass to `TaskSetRunner.defer()`. `excluded` lists tracked IDs,
+    `active` counts occupied slots and `required_memory` is measured in bytes. `claimed` identifies a
+    reservation by ID, status and deadline. `requeue` allows a guarded return to the queue.
+    `pressure_reason` carries the decision already made during refill.
+    """
+
     excluded: Sequence[str]
     active: int | None
     required_memory: int | None
@@ -66,6 +72,11 @@ class AdmissionOptions(TypedDict, total=False):
 
 
 class TaskLimits(TaskPolicy, Protocol):
+    """Set `runner.algorithm` to a policy with an initial slot count, a refill signal and three operations.
+    `update_limits(config)` applies current settings. `capacity(tracked, window)` returns the active
+    count and remaining room. `first_batch(ids, slots, pending)` chooses the first IDs asynchronously.
+    """
+
     initial: int
 
     def update_limits(self, config: Any) -> None: ...
@@ -76,9 +87,39 @@ class TaskLimits(TaskPolicy, Protocol):
 
 
 class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunner[Policy], ABC):
-    """Create one runner for a parent and its jobs. Your subclass supplies settings with `configuration()` and
-    `limits()`, picks job IDs with `pending()`, and starts them with `enqueue()`. The runner tracks active IDs and
-    releases its share of the available slots on exit. Implement `defer()` to decide when busy workers should retry.
+    """Run one parent and its tasks on a dedicated abxbus. Give the runner the parent row,
+    its stable `task_set_id`, your `abort_event` class and a `ResourceAdmission` instance.
+    The [inventory worker](tests/test_workers.py) schedules installed packages by name.
+
+    1. Implement `configuration()`, `limits()`, `pending()` and `defer()`. Set `algorithm` to a
+       `TaskLimits` policy and set `max_concurrent_tasks` for the initial batch.
+    2. Return your own abxbus events from `task_set_event()` and `task_event()`. Register services
+       on `runner.bus` before calling `run_task_set()`.
+    3. Load state on `WorkerStartEvent`. Call `run_batch()` in the application handler that owns
+       the tasks. Each task event is a direct child of that handler’s event.
+    4. Use `WorkerFlushEvent` for final writes and `TaskSetReleaseEvent` for work requiring ownership.
+
+    In [ArchiveBox](https://github.com/ArchiveBox/ArchiveBox/blob/dev/archivebox/workers/runner.py),
+    the application supplies `CrawlEvent`, `SnapshotEvent` and `CrawlAbortEvent`. Its services see
+    this sequence on a successful run.
+
+    ```text
+    TaskSetAdmissionEvent
+    WorkerStartEvent
+    CrawlEvent
+    ├── CrawlSetupEvent
+    ├── CrawlStartEvent
+    │   └── SnapshotEvent (one per admitted capture)
+    │       ├── SnapshotCleanupEvent
+    │       └── SnapshotCompletedEvent
+    ├── CrawlCleanupEvent
+    └── CrawlCompletedEvent
+    WorkerStopEvent
+    WorkerFlushEvent
+    WorkerCleanupEvent
+    TaskSetCleanupEvent
+    TaskSetReleaseEvent
+    ```
     """
 
     def __init__(
@@ -109,35 +150,44 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         self._interrupt_choice: asyncio.Future[Literal["abort", "retry", "skip"]] | None = None
 
     async def enqueue(self, key: Key, /) -> None:
+        """Check admission, convert the selected key to a string ID and schedule its application event."""
         if await self.admit_task():
             await self.start_task(str(key), self.task_event(str(key)))
 
     @abstractmethod
     def task_set_event(self) -> ExecutionEvent:
-        """Return the application event whose handler runs the batch."""
+        """Return the parent application event after admission and startup. An async context manager
+        can keep shared services alive for the whole execution or yield `None` if there is no work.
+        """
 
     @abstractmethod
     def task_event(self, task_id: str) -> ExecutionEvent:
-        """Return the application event for one admitted task."""
+        """Return the event for one task ID, or an async context manager that yields it.
+        Load per-task state inside the context when setup and final writes must share a lease.
+        See `TaskRunner.start_task()` for duplicate IDs and skipped dispatch.
+        """
 
     @abstractmethod
     def pending(self, active: Sequence[Key | str], slots: int, /) -> list[Key]:
-        # Return up to `slots` eligible job IDs, excluding jobs already active.
+        """Return up to `slots` eligible task IDs in scheduling order. Exclude IDs in `active`.
+        Return an empty list when no task is due. This synchronous method can query Django directly.
+        """
         ...
 
     @abstractmethod
-    # api: ignore
     def limits(self, config: Config) -> tuple[int, int, int]:
         """Return the configured concurrency, minimum free memory in bytes and number of blocked slots, in that order."""
 
     @abstractmethod
     def configuration(self) -> Config:
-        # Load the settings used to decide how many jobs can run together.
+        """Load the settings used for the next admission decision. The runner reads them again when refilling the queue."""
         ...
 
     @abstractmethod
     def defer(self, **kwargs: Unpack[AdmissionOptions]) -> bool:
-        # Decide whether to postpone work under resource pressure. Return `True` when the work has been deferred.
+        """Return `True` when work must wait. If `requeue` is set, check the supplied claim before
+        changing its retry deadline. Otherwise the foreground worker can wait while keeping its reservation.
+        """
         ...
 
     def higher_priority(self, active: list[str]) -> bool:
@@ -156,6 +206,10 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         check_shutdown: Callable[[], None],
         retry_deferred: bool = False,
     ) -> None:
+        """Create and run a task set inside `operation()` with fresh Django connections.
+        Check shutdown before constructing the runner. With `retry_deferred=True`, allow a recheck
+        interval after a pressure deferral before returning to the caller.
+        """
         from django.db import close_old_connections
 
         def execute() -> None:
@@ -173,6 +227,9 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         run_in_thread(execute, name=name)
 
     def run_task_set(self) -> None:
+        """Start the runner from synchronous code. When runners share a `slots` dictionary,
+        reserve a slot for this task set and remove its entry on exit, including on failure.
+        """
         if self.slots is not None:
             self.slots[self.task_set_id] = 1
         try:
@@ -182,7 +239,10 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
                 self.slots.pop(self.task_set_id, None)
 
     async def run(self) -> None:
-        """Run one task set. Only the outer owner may wait for idle and destroy the bus."""
+        """Run one task set from an async caller. The runner owns the bus through shutdown.
+        On failure it still attempts each cleanup step, raises the primary error and attaches
+        later failures as notes. A user abort raises `KeyboardInterrupt` after cleanup.
+        """
         failures: list[BaseException] = []
         admitted = False
         self._run_task = asyncio.current_task()
@@ -245,11 +305,16 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
 
     @property
     def user_aborted(self) -> bool:
+        """True when the recorded abort came from the user. A displaced worker can also stop without user action."""
         return self._abort is not None and self._abort.user_initiated
 
     def request_abort(self, *, user: bool = False, error: str = "") -> None:
         # A second signal may arrive before the event loop gets another turn.
         # Record that exact event synchronously so a forced exit sees the choice.
+        """Record and emit the application’s `AbortEvent` immediately. Use `user=True` for
+        an operator’s choice or `error` to report a resource failure. With neither, an interrupted
+        worker leaves publication to the next owner.
+        """
         event = self._abort_event(user_initiated=user, error=error)
         assert isinstance(event, BaseEvent)
         self._abort = event
@@ -271,6 +336,7 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         return self._interrupt_choice is not None
 
     async def interrupt_choice(self) -> Literal["abort", "retry", "skip"]:
+        """Wait for the terminal owner to supply `"abort"`, `"retry"` or `"skip"`. An external abort also ends the wait."""
         self._interrupt_choice = asyncio.get_running_loop().create_future()
         try:
             return await self._interrupt_choice
@@ -278,6 +344,9 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
             self._interrupt_choice = None
 
     def choose_interrupt_action(self, choice: Literal["abort", "retry", "skip"]) -> None:
+        """Resolve the pending prompt. Choosing `"abort"` also requests a user abort.
+        The application decides how to run a retry or skip the interrupted work.
+        """
         if self._interrupt_choice is not None and not self._interrupt_choice.done():
             if choice == "abort":
                 self.request_abort(user=True)
@@ -286,6 +355,9 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
     def shutdown(self, sig: signal.Signals, *, daemon: bool) -> None:
         # A displaced owner must not turn a shutdown signal into a user's
         # terminal cancellation. Cleanup stays on the running task.
+        """Request an abort and cancel the running task so its cleanup can finish.
+        A daemon signalled before startup exits with status `128 + signal number`.
+        """
         if self._worker is None and self._run_task is None and daemon:
             raise SystemExit(128 + sig.value)
         self.request_abort()
@@ -310,6 +382,10 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         interval: float = 60,
         error_message: str = "Could not check active tasks",
     ) -> bool:
+        """Poll for cancellation and individual task stops. Return `True` when the caller needs to
+        announce cancellation or `False` when an abort already reached the runner. An optional
+        `check` receives the active IDs at the slower `interval`.
+        """
         next_check = time.monotonic() + interval
         while True:
             await asyncio.sleep(poll_interval)
@@ -337,7 +413,9 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         await self.deliver(self._admission)
 
     async def admit_task(self) -> bool:
-        # Return whether another job may start given the current resource limits and stop requests.
+        """Return whether another task can start. Reuse the startup reservation once,
+        then check pressure and stop requests before scheduling each additional task.
+        """
         if isinstance(self._admission, TaskSetDeferredEvent):
             return False
         # Some tasks still hold a lease after releasing their execution slot.
@@ -354,7 +432,10 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
     async def services(self, *services: Coroutine[Any, Any, None], watcher: Coroutine[Any, Any, None] | None = None):
         # Cancel all services before awaiting any of them. A service may
         # be waiting for another service to relinquish its resources.
-        """Start background coroutines for the duration of an `async with` block. Cancel and await them on exit."""
+        """Run background coroutines inside `async with runner.services(...)`. The context yields
+        their tasks, cancels all of them on exit and waits for shutdown. Supply a cancellation
+        `watcher` to share one database poll across the running tasks.
+        """
         tasks = [asyncio.create_task(service) for service in services]
         if watcher is not None:
             self._cancel_watcher = asyncio.create_task(watcher)
@@ -373,15 +454,21 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
                     self.logger.error("Worker service failed", exc_info=result)
 
     def active_ids(self) -> list[str]:
+        """Return the tracked IDs that are still running and have no recorded stop request."""
         return [key for key, task in self.tasks.items() if not task.done() and not self.stopped(key)]
 
     async def renew_task_set(self, until: datetime) -> None:
+        """Override to extend the parent’s lease to `until`. Check the stored owner before writing."""
         pass
 
     async def renew_task(self, key: str, until: datetime) -> bool | None:
+        """Extend one task’s lease to `until`. Return `False` on lost ownership. The runner checks
+        for explicit stop requests before issuing `TaskStopEvent` with `reason="ownership"`.
+        """
         return True
 
     async def stop_requested_tasks(self) -> None:
+        """Override to read external stop requests and emit `TaskStopEvent` for affected IDs."""
         pass
 
     @staticmethod
@@ -393,6 +480,9 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
         pass
 
     def execution_interrupted(self) -> bool:
+        """Check whether the process lost ownership or stopped without a user decision or reported error.
+        An interrupted execution must leave durable results to its successor.
+        """
         return claim_lost() or bool(self._abort and not self._abort.user_initiated and not self._abort.error)
 
     async def admission_stopped(self, *, refresh_config: bool = False) -> bool:
@@ -401,6 +491,9 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
     async def wait_for_resource_admission(self, *, claimed: tuple[str, str, datetime] | None = None) -> bool:
         # Foreground callers retain ownership
         # while waiting. A single-node scheduler can reconsider other work.
+        """Wait for capacity while keeping the foreground claim. With `requeue_on_pressure`,
+        pass the claim to `defer()` and return `False` on deferral so another job can run.
+        """
         while True:
             if await self.admission_stopped():
                 return False
@@ -421,6 +514,9 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
     async def heartbeat_active_leases(self) -> None:
         # These deadlines let interrupted work resume. The separate Process
         # heartbeat protects the whole task set even while no task is active.
+        """Renew the parent and unfinished tasks at most once every ten seconds.
+        The process claim has a separate heartbeat through `renew_process_claim()`.
+        """
         if self._run_task is None or claim_lost():
             return
         now_monotonic = time.monotonic()
@@ -444,6 +540,9 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
     async def admission_capacity(self, config: Config) -> tuple[list[str], int, str | None] | None:
         # Let the owning wait loop settle finished work and record its cost
         # before admission can replace the memory baseline.
+        """Return tracked IDs, the number of available slots and a pressure reason if present.
+        A result of `None` means a task finished during sampling and its result needs collecting first.
+        """
         if any(task.done() for task in self.tasks.values()):
             return None
         active_task_ids = list(self.tasks)
@@ -490,6 +589,9 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
             threading.Thread(target=self.run_spare, args=(pk,), daemon=True, name=self.thread_name).start()
 
     async def refill(self) -> None:
+        """Refresh limits, check for higher priority work, and request only as many IDs as fit.
+        Already admitted tasks can finish when another task set takes priority.
+        """
         if isinstance(self._admission, TaskSetDeferredEvent):
             return
         if self.algorithm is None:
@@ -528,7 +630,13 @@ class TaskSetRunner[TaskSet, Key, Config, Policy: TaskLimits = TaskLimits](TaskR
             await self._fill_spare_slot()
 
     async def run_batch(self, event: BaseEvent, ids: Sequence[Key], config: Config, *, explicit: bool, first: list[Key]) -> None:
-        # Run the selected IDs in batches, filling available slots as tasks finish.
+        """Admit tasks under `event` and refill slots as work finishes. Pass `explicit=True`
+        to process only the supplied IDs. With `explicit=False` the policy chooses the first
+        batch and `pending()` can supply newly discovered tasks.
+
+        Pass an already reserved first task in `first`, or an empty list. A reserved task uses
+        the startup slot. Stopping admission still lets the runner collect outstanding work.
+        """
         algorithm = self.algorithm
         assert algorithm is not None
         # The first reservation may admit multiple tasks before any refill.

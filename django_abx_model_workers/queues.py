@@ -21,6 +21,11 @@ if TYPE_CHECKING:
 
 @dataclass
 class QueuePolicy[Parent: "ModelWithQueue", Child: "ModelWithQueue"]:
+    """Choose work across related Django models. Set `relation` to the child’s foreign key and `children`
+    to the reverse relation. Supply the runnable states for each model and the ordering within one task set.
+    Selection chooses candidates. The worker still needs to reserve each row.
+    """
+
     task_sets: type[Parent]
     tasks: type[Child]
     relation: str
@@ -38,6 +43,7 @@ class QueuePolicy[Parent: "ModelWithQueue", Child: "ModelWithQueue"]:
     deferred: dict[Hashable, float] = field(default_factory=dict)
 
     def active(self) -> QuerySet[Child]:
+        """Return due children whose own status and parent’s status both allow execution."""
         return self.tasks._default_manager.filter(
             retry_at__lte=timezone.now(), status__in=self.task_states, **{f"{self.relation}__status__in": self.task_set_states}
         )
@@ -68,6 +74,9 @@ class QueuePolicy[Parent: "ModelWithQueue", Child: "ModelWithQueue"]:
         )
 
     def next_task_set(self, active: QuerySet[Child], *, scoped: bool = False):
+        """Choose a parent for the supplied children. An unscoped pass also considers queued parents that
+        have no children yet, so a newly submitted task set can start before an older backlog.
+        """
         queued = self.task_sets._default_manager.filter(status=self.task_sets.INITIAL_STATE)
         admissions = active
         if not self.shared():
@@ -95,6 +104,7 @@ class QueuePolicy[Parent: "ModelWithQueue", Child: "ModelWithQueue"]:
         return newest[key]
 
     def next_task(self, active: QuerySet[Child], *, scoped: bool = False, preferred: object | None = None):
+        """Select a task within the preferred or next task set, preserving `task_order` inside the set."""
         task_set_id = preferred or self.next_task_set(active, scoped=scoped)
         if task_set_id is None:
             return None
@@ -124,6 +134,9 @@ class QueuePolicy[Parent: "ModelWithQueue", Child: "ModelWithQueue"]:
         spare: bool = False,
     ):
         # Fresh heartbeats affect ordering only. The claim decides ownership.
+        """Use fresh machine heartbeats to distribute work across peers. Treat the result as a preference
+        and recheck ownership when claiming the task set.
+        """
         rank = machines.filter(pk__lt=machine_id).count() % len(orders)
         assert self.live and self.owned and self.affinity and self.matches
         busy = set(
@@ -171,6 +184,9 @@ class QueuePolicy[Parent: "ModelWithQueue", Child: "ModelWithQueue"]:
     ) -> list:
         # Skip blocked resources across pages, so one large backlog cannot
         # conceal unrelated jobs. Preserve the base queryset for the write.
+        """Find up to `slots` runnable IDs, scanning past blocked resources. If every candidate is blocked,
+        a shared worker defers locally so a peer with different limits can still take the job.
+        """
         now = timezone.now().timestamp()
         ready, blocked, excluded = [], {}, set()
         limit = max(64, slots)
@@ -246,6 +262,10 @@ def live_machines(
 
 @dataclass
 class TaskSetQueue[Parent: "ModelWithQueue", Child: "ModelWithQueue"]:
+    """Combine queues for parents, tasks and maintenance with a `QueuePolicy`. Pass `run_due` to a
+    `Scheduler` to handle one unit of work per pass.
+    """
+
     task_sets: ModelQueue[Parent]
     tasks: ModelQueue[Child]
     policy: QueuePolicy[Parent, Child]
@@ -257,6 +277,9 @@ class TaskSetQueue[Parent: "ModelWithQueue", Child: "ModelWithQueue"]:
     def run_due(self, task_set_id=None, *, busy: Callable[[], bool] | None = None, maintain: bool = True) -> bool:
         # Probe each index just once on idle passes, regardless of the
         # number of priority levels. A job may have arrived during maintenance.
+        """Try due children, queued parents and started work before maintenance. Supply `task_set_id`
+        to restrict this pass to one parent, or `maintain=False` to leave cleanup to another worker.
+        """
         scope = {self.policy.relation: task_set_id} if task_set_id else {}
         parent = {"pk": task_set_id} if task_set_id else {}
         children = self.tasks.due(**scope).exists()
@@ -299,7 +322,10 @@ def reconcile_task_set(
     finished: Callable[[], bool],
     finish: Callable[[], object],
 ) -> bool | None:
-    """Return None when the caller owns the lease and should start the task set."""
+    """Check child deadlines and the parent reservation before starting a task set. Start work only
+    when this returns `None`. A result of `True` means the pass handled the transition. `False` leaves
+    the task set for another pass.
+    """
     now = timezone.now()
     count = tasks.count()
     due = tasks.filter(status__in=runnable, retry_at__lte=now).exists()
@@ -348,6 +374,9 @@ def recover_tasks(
 ) -> int:
     # Finish the read before issuing writes. Compare the lease again on
     # each write in case a new owner took over during recovery.
+    """Requeue interrupted tasks that still match the loaded deadline and active status. Bring queued
+    parents forward with them and mark other interrupted tasks due for review. Return the number of tasks updated.
+    """
     restartable = list(interrupted.filter(eligible))
     restarted = set()
     count = 0
@@ -367,7 +396,9 @@ def recover_tasks(
 
 
 def recover_task_sets(task_sets: QuerySet["ModelWithQueue"], active: QuerySet, due: QuerySet, *, now: datetime) -> tuple[int, int, int]:
-    """Requeue interrupted task sets with due, delayed or finished children."""
+    """Requeue interrupted parents. Return counts for parents with due children, only delayed children
+    and no active children, in that order. Use correlated `active` and `due` querysets scoped to the parent.
+    """
     requeue = {"status": task_sets.model.INITIAL_STATE, "modified_at": now}
     # Keep the child's deadline. Using the recovery time for an old
     # backlog would let it jump ahead of every recent submission.

@@ -30,6 +30,10 @@ def runner_status(
     machines: Callable[[], QuerySet],
     cache_key: str | None = None,
 ) -> RunnerStatus:
+    """Check for a live local PID and for other machines serving the queue. Only the local PID can
+    be inspected on this host. Pass `cache_key` to share the sample for 15 seconds across authorized views.
+    """
+
     def read() -> RunnerStatus:
         machine = current_machine()
         machine_id = machine.pk if machine is not None else None
@@ -80,6 +84,7 @@ class WorkerStatus:
     started_at: dict[str, datetime] = field(default_factory=dict)
 
     def record(self, *, worker_id: str, task_set_id: str, hostname: str, task_id: str | None, started_at: datetime | None) -> None:
+        """Record one live process. For each task retain the earliest start time among its current processes."""
         self.worker_ids.add(worker_id)
         self.task_set_hosts[task_set_id] = hostname
         if task_id:
@@ -92,6 +97,9 @@ class WorkerStatus:
     def task_state(
         self, task_id: str, *, started: bool, retry_at: datetime | None, now: datetime
     ) -> Literal["running", "interrupted", "waiting"]:
+        """Return `running` for a live task or `interrupted` for a started task whose deadline is absent
+        or expired. An unexpired lease can belong to a peer between processes, so the display shows `waiting`.
+        """
         if task_id in self.task_ids:
             return "running"
         # A peer may still be renewing its lease between processes.
@@ -100,6 +108,7 @@ class WorkerStatus:
         return "waiting"
 
     def task_set_state(self, task_set_id: str, *, paused: bool) -> Literal["running", "paused", "waiting"]:
+        """Return `paused` for a paused parent, otherwise `running` for a known host or `waiting`."""
         if paused:
             return "paused"
         return "running" if task_set_id in self.task_set_hosts else "waiting"

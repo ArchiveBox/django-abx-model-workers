@@ -47,10 +47,14 @@ class JobQueue:
     prefix: str = "job"
 
     def worker_types(self, *, scanned: bool = False) -> tuple[str, ...]:
+        """List registered job types with commands. Pass `scanned=True` to select only types with a scan step."""
         return tuple(name for name, job in self.registry().items() if job.get("command") and (not scanned or job.get("scan")))
 
     def report(self, key, counts, *, detail="", queued=False):
         # Record the latest counts for a job. Mark it as queued until work has actually started.
+        """Report the latest counts for one operation. Set `queued=True` until work begins. A process key
+        stores the JSON sample in `stdout` for the next claim renewal. Other keys use the cache for two minutes.
+        """
         if key is None:
             return
         now = time.time()
@@ -71,6 +75,9 @@ class JobQueue:
     def advance(self, key, count, *, queued=False):
         # Workers hand off the same job between passes. Keep these counters
         # disposable so an evicted sample can never interfere with a deletion.
+        """Increment a cached sample, leaving the final item pending until cleanup completes.
+        If the sample expired, the next `report()` supplies fresh counts.
+        """
         with suppress(OSError):
             sample = caches[self.cache].get(f"{self.prefix}:{key}")
             if sample:
@@ -79,12 +86,14 @@ class JobQueue:
                 self.report(key, sample, detail=sample["detail"], queued=queued)
 
     def clear(self, key):
+        """Remove the cached sample for this key when work finishes."""
         with suppress(OSError):
             caches[self.cache].delete(f"{self.prefix}:{key}")
 
     def rows(self, *, live=False):
-        # Return progress grouped by operation. With `live=True`, show only active work that has run for at least three
-        # seconds.
+        """Return progress grouped by operation. With `live=True`, show only active work that has run for at least three
+        seconds.
+        """
         now = time.time()
         cache = caches[self.cache]
         jobs = self.registry()
@@ -167,6 +176,7 @@ class JobQueue:
         return [rows[kind] for kind in jobs if kind in rows]
 
     def pending(self) -> QuerySet:
+        """Return queued jobs due now, including jobs shared across workers."""
         return (
             self.query(self.worker_types(), statuses=(self.queued_status,), include_shared=True)
             .filter(retry_at__lte=timezone.now())

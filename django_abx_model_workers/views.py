@@ -91,8 +91,12 @@ class WorkerSource(Protocol):
 
 
 class WorkerViews:
-    """Create these views when registering the worker and log pages in Django admin. On each request the supplied
-    access check runs before the view reads worker status, process records or log files.
+    """Install the `admin` extra and [register the four views](https://github.com/ArchiveBox/ArchiveBox/blob/dev/archivebox/config/views.py)
+    with [django-admin-data-views](https://pypi.org/project/django-admin-data-views/). Supply a log directory
+    and a source implementing `workers()` and `worker(key, *, max_bytes)`, such as the
+    [Supervisor integration](https://github.com/ArchiveBox/django-supervisord-takeover).
+
+    The `protect` decorator checks access before each request reads worker state, process records or log files.
     """
 
     def __init__(

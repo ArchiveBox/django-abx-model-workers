@@ -49,8 +49,13 @@ def _renew_claim(owner, stop, lost, process, read_only, interval):
 
 @contextmanager
 def renew_process_claim(owner, *, name, process=None, read_only=None, interval=10, lost_message=None):
-    """Wrap a long job in this context manager to keep its reservation active. A background thread extends the deadline
-    on the database row until the block ends. It sets the returned event if another process takes ownership.
+    """Keep an existing reservation alive during a long job. Pass a queryset restricted to the owning
+    process and attempt. A thread checks every `interval` seconds and extends an unexpired claim to 60 seconds
+    from database time. Pass `process` to publish its latest `stdout` on the same write.
+
+    The context yields a `threading.Event`. Stop work when it is set. A missing or expired claim or a database
+    error stops renewal. While `read_only()` is true the thread checks expiry without writing. With
+    `lost_message`, `claim_lost()` reports the loss and normal exit raises `RuntimeError` if the claim was lost.
     """
     stop = threading.Event()
     lost = threading.Event()
@@ -88,12 +93,14 @@ _held_locks: ContextVar[tuple[_LifecycleLockState, ...]] = ContextVar("django_ab
 
 
 def lifecycle_locks_held() -> bool:
+    """Check whether this thread is inside a `lifecycle_lock()` block."""
     return _registry_pid == os.getpid() and any(state.depth for state in _held_locks.get())
 
 
 def after_lifecycle_locks(callback: Callable[[], None]) -> bool:
-    # Arrange for a callback to run when the current operation releases its locks. Return `False` if there is no lock
-    # and the caller must run the callback itself.
+    """Arrange for a callback to run when the current operation releases its locks. Return `False` if there is no lock
+    and the caller must run the callback itself.
+    """
     with _registry_lock:
         if _registry_pid == os.getpid():
             for state in _held_locks.get():
@@ -105,7 +112,7 @@ def after_lifecycle_locks(callback: Callable[[], None]) -> bool:
 
 @contextmanager
 def lifecycle_lock(key: str, lock_path: Path) -> Generator[None]:
-    # Hold a local file lock while changing a job’s state. Nested calls with the same key reuse the lock.
+    """Hold a local file lock while changing a job’s state. Nested calls with the same key reuse the lock."""
     import fcntl
 
     with _registry_lock:
@@ -172,18 +179,19 @@ if hasattr(os, "register_at_fork"):
 
 
 def claim_lost() -> bool:
-    # Check whether renewal failed for a reservation being tracked by `renew_process_claim()`.
+    """Check reservations tracked by `renew_process_claim()` with `lost_message` in the current context."""
     lost = _claim_lost.get()
     return lost is not None and lost.is_set()
 
 
 def held_claims() -> list[str]:
+    """Return the claim keys registered by the current context’s `claim_scope()` blocks."""
     return [state.claim_key for state in _held_locks.get() if state.depth and state.claim_key]
 
 
 @contextmanager
 def claim_scope(key: str) -> Generator[bool]:
-    # Yield whether the current operation already owns this claim.
+    """Yield whether the current operation already owns this claim."""
     if key in held_claims():
         yield True
         return

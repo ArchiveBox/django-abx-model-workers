@@ -17,6 +17,9 @@ from .scanner import Scanner
 
 
 def notify_db_change(channel: str) -> None:
+    """Notify PostgreSQL listeners on `channel`. Inside a transaction the notification arrives on commit.
+    SQLite workers detect changes to the database file automatically.
+    """
     from django.db import connection
 
     if connection.vendor == "postgresql":
@@ -25,6 +28,9 @@ def notify_db_change(channel: str) -> None:
 
 
 def wait_for_db_change(channel: str, active: Callable[[], bool], *, recent: bool = False, timeout: float = 2) -> None:
+    """Wait up to `timeout` seconds while `active()` remains true. PostgreSQL listens on `channel`
+    before rechecking the condition. On SQLite a change in `PRAGMA data_version` prompts a recheck.
+    """
     from django.db import connection
 
     if connection.vendor == "postgresql":
@@ -75,6 +81,10 @@ def first_due_id(
     newest_first: bool = False,
 ) -> Hashable | None:
     # Filter on the indexed deadline before applying wider predicates.
+    """Select the first eligible primary key, or `None`. The default order is earliest deadline first,
+    then primary key. Use `newest_first=True` to reverse the ordering. With `affinity`, supply `matches`
+    to skip jobs assigned to other machines. Claim the selected row before starting work.
+    """
     if due is None:
         due = queryset.model._default_manager.filter(retry_at__lte=timezone.now())
     assert due is not None
@@ -122,9 +132,11 @@ def run_pending[Config](
     operation: Callable[[], AbstractContextManager] = nullcontext,
     logger: logging.Logger = logging.getLogger(__name__),
 ) -> int:
-    """Call this to start a worker. Each pass calls `run_next` to claim and process one job. By default the worker
-    exits when no job is available. Set `daemon=True` to keep waiting for new jobs. Pass a `Scheduler` to check
-    several queues in order.
+    """Call `run_next()` until the queue is idle. Return `0` when drained or `1` if the database is
+    read-only. Return a positive number of seconds from `next_delay()` to wait for deferred work before exiting.
+
+    Use `daemon=True` to keep checking for new work. In this mode `recover` runs every 30 seconds even on a
+    busy queue. The scanner and database optimization run on idle passes. Pass a `Scheduler` to combine queues.
     """
     last_recovery_at = time.monotonic()
     last_optimize_at = 0.0
@@ -197,6 +209,9 @@ class ModelQueue[Row: Model]:
     owned: Callable[[Row], bool] | None = None
 
     def run_id(self, pk, *, allowed: Callable[[], bool] | None = None) -> bool:
+        """Reload the selected row and check `allowed()` before calling `process`. A deleted row, a handled
+        job or a row recognized by `owned` returns `True` so the scheduler can select again.
+        """
         if pk is None:
             return False
         row = self.model._default_manager.filter(pk=pk).first()
@@ -213,14 +228,29 @@ class ModelQueue[Row: Model]:
         return self.run_id(self.select(queryset, newest_first=newest_first), allowed=allowed)
 
     def due(self, **scope) -> QuerySet[Row]:
-        # Return rows whose retry time has arrived. Additional keyword arguments filter the queryset.
+        """Return rows whose retry time has arrived. Additional keyword arguments filter the queryset."""
         return self.model._default_manager.filter(retry_at__lte=timezone.now(), **scope)
 
 
 @dataclass
 class Scheduler:
-    """Check queues in the supplied order. Run `before` callbacks each pass and `idle` callbacks when no queue does
-    work. Pass the scheduler to `run_pending()`.
+    """Give `run_pending()` a list of queues in priority order. Each pass calls every `before` service,
+    then stops at the first queue that reports work. The `idle` services run only when all queues return false.
+
+    To report the package counts from the README once a minute while the worker runs continuously, use `Periodic`.
+
+    ```python
+    import logging
+    from django_abx_model_workers.scheduler import Periodic, Scheduler
+
+
+    def report_counts():
+        logging.getLogger("inventory").info("Package queue %s", Package.status_counts())
+
+
+    worker = Scheduler(queues=[run_next], before=[Periodic(60, [report_counts])])
+    run_pending(worker, daemon=True)
+    ```
     """
 
     queues: Sequence[Callable[[], bool]]
@@ -253,8 +283,9 @@ class BackgroundJob:
     def start(
         self, pending: Callable[[datetime | None], bool], run: Callable[[datetime | None], None], after: Callable[[], None], *, full: bool
     ):
-        # Start a thread if work is pending and the previous batch has finished. A full check passes `None` instead of the
-        # last start time.
+        """Start a thread if work is pending and the previous batch has finished. A full check passes `None` instead of the
+        last start time.
+        """
         if self.thread and self.thread.is_alive():
             return
         since = None if full else self.started
@@ -285,6 +316,9 @@ class Schedule(Protocol):
 
 
 def dispatch_schedules(schedules: Callable[[], Iterable[Schedule]]) -> bool:
+    """Check all schedules against one timestamp. Call `dispatch_if_due(now)` for each due entry.
+    The result is always `False` so a scheduler can continue checking queues.
+    """
     now = timezone.now()
     for schedule in schedules():
         if schedule.is_due(now):
@@ -294,6 +328,10 @@ def dispatch_schedules(schedules: Callable[[], Iterable[Schedule]]) -> bool:
 
 @dataclass
 class Periodic:
+    """Run the services immediately on the first call and then at most once per `interval` seconds.
+    The scheduler drives the clock. Returning `False` lets other queues run on the same pass.
+    """
+
     interval: float
     services: Sequence[Callable[[], object]]
     last: float = float("-inf")
@@ -314,24 +352,34 @@ class Retained(Protocol):
 
 @dataclass
 class Retention:
+    """Run bounded cleanup for models implementing `delete_expired()`. Schedule `expire()` during
+    normal operation and `repair()` on idle passes to fill in missing deadlines.
+    """
+
     models: Sequence[type[Retained]]
     batch_size: int = 100
     cursors: dict = field(default_factory=dict)
 
     def expire(self) -> None:
         # Only indexed deadlines belong in a busy worker's dispatch loop.
+        """Delete up to `batch_size` expired rows per model using existing deadlines."""
         for model in self.models:
             model.delete_expired(batch_size=self.batch_size, backfill_missing=False)
 
     def repair(self) -> None:
         # Resolving missing deadlines may require each row's full config.
         # Carry cursors across idle passes to bound that work.
+        """Include rows with missing deadlines and continue from the previous pass’s cursor for each model."""
         for model in self.models:
             model.delete_expired(batch_size=self.batch_size, backfill_missing=True, backfill_cursors=self.cursors)
 
 
 @dataclass
 class BackgroundService:
+    """Check a `BackgroundJob` at most once per `interval` seconds. Call with `full=True` to ignore
+    the interval and include a sweep when the regular check finds no pending work.
+    """
+
     job: BackgroundJob
     interval: float
     pending: Callable[[datetime | None], bool]
@@ -360,6 +408,10 @@ def dispatch[Row: Model](
 ) -> bool:
     # Selection is advisory. Refresh inside the lock before applying any
     # transition. A blocking lock may yield None on success.
+    """Enter the supplied lock, reload the row and return the result of `process(row)`. A lock yielding
+    `False` or a row deleted before the refresh returns `False`. Pass `fields` to limit the refresh or
+    `reload=True` to give the handler a new instance.
+    """
     with lock as claimed:
         if claimed is False:
             return False

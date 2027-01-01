@@ -1,0 +1,53 @@
+.github/workflows/tests.yml
+  s_f7f091a1158b0b::t_db210a54f5d8e5 13-19
+django_abx_model_workers/scanner.py
+  s_f7f091a1158b0b::t_09d3e8a75e2c8b 18,28
+django_abx_model_workers/progress.py
+  s_f7f091a1158b0b::t_09d3e8a75e2c8b 94-96
+  s_f7f091a1158b0b::t_47654ccdf30ed2 50,55-57,78-80,89,179
+django_abx_model_workers/task_sets.py
+  s_f7f091a1158b0b::t_7e2870f893afd7 60-64,75-78,90-122,153,159-161,165-168,172-174,183,188-190,209-212,230-232,242-245,308,314-317,339,347-349,358-360,385-388,416-418,435-438,457,461,465-467,471,483-485,494-496,517-519,543-545,592-594,633-639
+  s_f7f091a1158b0b::t_47654ccdf30ed2 65,79
+django_abx_model_workers/queues.py
+  s_f7f091a1158b0b::t_47654ccdf30ed2 24-28,46,77-79,107,137-139,187-189,265-268,280-282,325-328,377-379,399-401
+django_abx_model_workers/resource_admission.py
+  s_f7f091a1158b0b::t_47654ccdf30ed2 345,473,498-501,689
+  s_f7f091a1158b0b::t_09d3e8a75e2c8b 310
+django_abx_model_workers/scheduler.py
+  s_f7f091a1158b0b::t_09d3e8a75e2c8b 231,286-288
+  s_f7f091a1158b0b::t_47654ccdf30ed2 20-22,31-33,84-87,135-139,212-214,237-253,319-321,331-334,355-358,365,372,379-382,411-414
+django_abx_model_workers/events.py
+  s_f7f091a1158b0b::t_47654ccdf30ed2 21,30,45,64,72,81,92
+  s_f7f091a1158b0b::t_5cd9ce782e01c3 9-11,17-20,27-29,35-44,52-55,61-63,69-71,77-80,86-91
+django_abx_model_workers/runner.py
+  s_f7f091a1158b0b::t_47654ccdf30ed2 23,34
+  s_f7f091a1158b0b::t_5cd9ce782e01c3 19-22,31-33,41-76,106,110,116,146-152,173-175,188-190,201-207
+django_abx_model_workers/models.py
+  s_f7f091a1158b0b::t_09d3e8a75e2c8b 72,145
+  s_f7f091a1158b0b::t_47654ccdf30ed2 140,150-153,213-217,228-230,256
+django_abx_model_workers/live.py
+  s_f7f091a1158b0b::t_2c305eec69e753 33-35
+  s_f7f091a1158b0b::t_47654ccdf30ed2 87,100-102,111
+  s_f7f091a1158b0b::t_4048bc7d7aae31 36
+django_abx_model_workers/claims.py
+  s_f7f091a1158b0b::t_47654ccdf30ed2 52-58,96,182,188
+  s_f7f091a1158b0b::t_09d3e8a75e2c8b 101-103,115,194
+django_abx_model_workers/views.py
+  s_f7f091a1158b0b::t_47654ccdf30ed2 94-99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a435dbab183b9f3a123ce11be6a57a0939619990",
+  "prompts": {},
+  "sessions": {
+    "s_f7f091a1158b0b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cfe8-e04a-7a70-9c00-d88fe4c07914",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}

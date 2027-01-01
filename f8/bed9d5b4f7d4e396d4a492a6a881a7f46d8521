@@ -1,0 +1,29 @@
+README.md
+  s_bf5474d782511b::t_4da31a040da798 133
+django_model_workers/resource_admission.py
+  s_8416677980e302::t_1525b43a736b26 213-216,233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f8bed9d5b4f7d4e396d4a492a6a881a7f46d8521",
+  "prompts": {},
+  "sessions": {
+    "s_8416677980e302": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c49f-15a8-77f2-a3e0-aab440e165cc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_bf5474d782511b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2ce8c-d97d-7cc1-96b2-112643706468",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}

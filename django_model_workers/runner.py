@@ -3,7 +3,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Protocol
 
-from abxbus import EventBus
+from abxbus import BaseEvent, EventBus
 from abxbus.event_handler import EventHandlerAbortedError, EventHandlerCancelledError
 
 from .events import GroupAbortEvent, GroupAdmissionEvent, GroupDeferredEvent, TaskCompletedEvent, TaskStartEvent, TaskStopEvent
@@ -31,6 +31,7 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         self.requeue_on_pressure = False
         self.bus = bus if bus is not None else EventBus(event_concurrency="parallel")
         self.bus.on(TaskStopEvent, self.on_TaskStopEvent)
+        self._batch_event: BaseEvent | None = None
         self._wake = asyncio.Event()
         self._abort: GroupAbortEvent | None = None
         self._admission: GroupAdmissionEvent | GroupDeferredEvent | None = None
@@ -107,18 +108,19 @@ class TaskRunner[Policy: TaskPolicy = TaskPolicy]:
         return task
 
     async def _execute(self, event: TaskStartEvent) -> None:
-        # Emit from the scheduling context so abxbus keeps the actual lineage.
-        # The owning task also covers completion observers and their writes.
+        # bus.emit creates a root even inside a handler. The batch must own
+        # its tasks so observers can attribute failures to the right group.
+        sender = self._batch_event or self.bus
         failure = None
         try:
-            await self.bus.emit(event).now()
+            await sender.emit(event).now()
             await event.event_results_list()
         except BaseException as error:
             failure = error
             raise
         finally:
             try:
-                completed = await self.bus.emit(
+                completed = await sender.emit(
                     TaskCompletedEvent(
                         task_id=event.task_id,
                         cancelled=isinstance(failure, asyncio.CancelledError) or self.stopped(event.task_id),

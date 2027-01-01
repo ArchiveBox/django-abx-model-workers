@@ -286,7 +286,10 @@ def test_package_group_records_files_and_closes_report(tmp_path, explicit, takeo
     output = report.open("w")
 
     async def execute(event: GroupStartEvent):
-        await runner.run_batch(runner.group, runner.configuration(), explicit=explicit, first=[])
+        await runner.run_batch(event, runner.group, runner.configuration(), explicit=explicit, first=[])
+        for event_type in (TaskStartEvent, TaskCompletedEvent):
+            records = await runner.bus.filter(event_type, child_of=event, past=True, future=False)
+            assert sorted(item.task_id for item in records) == sorted(names)
 
     async def stop(event: WorkerStopEvent):
         output.writelines(f"{name} {files[name]}\n" for name in sorted(files))
@@ -360,7 +363,7 @@ def test_package_group_releases_claim_after_errors(tmp_path, package_group, fail
             await event.emit(GroupAbortEvent(group_id=runner.group_id, user_initiated=True))
         if failure == "cancel":
             runner.shutdown(signal.SIGTERM, daemon=True)
-        await runner.run_batch(runner.group, runner.configuration(), explicit=True, first=[])
+        await runner.run_batch(event, runner.group, runner.configuration(), explicit=True, first=[])
 
     async def stop(event: WorkerStopEvent):
         output.flush()

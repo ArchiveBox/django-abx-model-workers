@@ -517,10 +517,11 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
         if active_task_ids and len(pending_task_ids) < available_slots:
             await self._fill_spare_slot()
 
-    async def run_batch(self, ids: Sequence[Key], config: Config, *, explicit: bool, first: list[Key]) -> None:
+    async def run_batch(self, event: BaseEvent, ids: Sequence[Key], config: Config, *, explicit: bool, first: list[Key]) -> None:
         # Run the selected IDs in batches, filling available slots as tasks finish.
         algorithm = self.algorithm
         assert algorithm is not None
+        self._batch_event = event
         scheduling_error: BaseException | None = None
         try:
             if explicit:
@@ -611,3 +612,5 @@ class GroupRunner[Group, Key, Config, Policy: TaskLimits = TaskLimits](TaskRunne
                 if scheduling_error is None:
                     raise
                 scheduling_error.add_note(f"{self.task_label} tasks also failed: {drain_error}")
+            finally:
+                self._batch_event = None
